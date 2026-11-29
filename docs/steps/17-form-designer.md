@@ -1,8 +1,13 @@
 # Step 17 — The form designer: draw the fields, then send
 
-Status: **designed, nothing built.** Option B is chosen (see §4), so the shape is
-agreed and the build can start. It replaces the layout the workbench has today
-(`docs/steps/15-form-workbench.md`, `docs/steps/16-wysiwyg-overlay.md`) for the
+Status: **designed, and the one hard technical risk is retired.** Option B is
+chosen (§4), so the shape is agreed. §9 step 5 — writing a new AcroForm field onto
+a PDF that has none — was the only step the rest of the plan had to assume would
+work; a spike (`internal/pdf/fielded_spike_test.go`) proves it does, for both
+extract and the existing fill path. Nothing of the designer itself is built.
+
+It replaces the layout the workbench has today (`docs/steps/15-form-workbench.md`,
+`docs/steps/16-wysiwyg-overlay.md`) for the
 one job an operator actually does: upload a PDF, mark it up, send it.
 
 The reference is the DocuSeal editor. The screen the operator wants, in their
@@ -80,7 +85,7 @@ Verified against this tree, with the file each fact came from:
 
 ## 3. What is missing
 
-Three things, and they are the whole build:
+Four things, and they are the whole build:
 
 1. **A place to keep what the operator drew.** No table holds a layout —
    `internal/signstore/schema.sql` and the migrations have no template or
@@ -94,6 +99,13 @@ Three things, and they are the whole build:
    out of `internal/pdf/fieldfill.go` and its CLI-shared tests.
 3. **The drawing client.** No thumbnails, no toolbox, no drag-to-draw, no
    properties panel, no Save.
+4. **A fieldless document to draw on in the browser.** All four fixtures in
+   `testdata/` carry fields — sample1 has 65, sample2 18, sample3 258, sample4
+   108 — and `scripts/acceptance-16.sh` runs against sample2 throughout. The
+   server side already handles a formless file (`formsrv_test.go` builds one from
+   four PDF objects and asserts `fieldless: true`); what is missing is a real one
+   to upload in the browser. §9 covers how the spike worked around it and why that
+   is not quite the real case.
 
 ## 4. The design decision: two stages, and why (chosen)
 
@@ -406,9 +418,63 @@ thing that happened is you tested the UI and saw nothing.
      half (a `/FT /Tx` field, named, added to the AcroForm's `/Fields`, with a
      `/V` and an appearance stream) is genuinely new code, and on a PDF that has
      no AcroForm at all it has to create that too.
-   - Timebox it. Prove it on a fieldless PDF *first*, as a standalone with no UI
-     — `fielded(fieldless.pdf) | forms/extract` must list the drawn name at the
-     drawn rect. Until that one-liner passes, do not build 6 or 7 on top of it.
+   - **This is now de-risked by a spike, not by argument.**
+     `internal/pdf/fielded_spike_test.go` (a spike, deliberately not
+     production code) builds an AcroForm out of nothing, puts one text field at
+     each of two drawn rects on a PDF that arrived with no AcroForm, and both of
+     its tests pass:
+     - `TestSpikeFieldedRoundTrip` — drew 2 boxes, `ExtractBytes` reported
+       2 fields, each with the drawn name, the drawn rect to the point, the right
+       page, and `type == "text"`. So `forms/extract` — which is the code
+       signsrv answers with — recognises what the designer drew.
+     - `TestSpikeDrawnFieldFills` — the ordinary `formfill.FillForm` path
+       writes a value into a designer-drawn field and a later extract reads that
+       value back. **This is the load-bearing result.** Because the fill path that
+       ships today already accepts drawn fields, the envelope flow needs no new
+       code, and the §4 claim that signsrv is unchanged stops being a hope and
+       becomes a tested fact.
+   - Facts the spike settled, which the real `fielded` step will need:
+     - `Catalog.AcroForm` is a **value**, not a pointer. "No AcroForm" is the
+       zero value, and assigning replaces it wholesale — there is nothing to
+       `== nil` against.
+     - The widget `Subtype` must be `model.AnnotationWidget{}`. There is no
+       `AnnotationTypeWidget` constant in benoitkugler/pdf v0.0.15.
+     - `AnnotationDict` has **no `Parent` field**. The library links field to
+       widget through `field.Widgets` (which also emits `/Kids`); the page's
+       `Annots` list still has to be appended by hand or the widget renders
+       nowhere.
+     - `FormFieldDict.T` and `FormFieldText.V` are plain `string`s in this
+       version — no `NewTextString` helper.
+     - `PageObject.AddFormFieldWidget` is named in the doc comment on
+       `FormFieldDict.Widgets` but **does not exist** in v0.0.15. Do not go
+       hunting for it; `EnsureFieldWidget` is the local equivalent.
+   - What the spike does **not** cover, and the real step must: appearance streams
+     (the spike leaves `NeedAppearances` alone, so field text appears in some
+     viewers and not others — the shipping path sets `NeedAppearances = false`
+     and paints its own), `/Ff` flags, fields with several widgets, and the
+     checkbox and radio kinds.
+
+**What the spike retires, and what it does not.** It proves step 5 is possible and
+that signsrv needs no change to accept the result. Steps 1, 2, 3, 4, 6 and 7 —
+the migration, the table, the endpoints, the thumbnails, the toolbox, the typing,
+the dispatch — are still unwritten, and none of them has a line of code yet.
+
+**One thing the spike could not get around: there is no fieldless fixture file.**
+All four files in `testdata/` are form documents — sample1 has 65 fields, sample2
+18, sample3 258, sample4 108 — so the spike derives its starting point by
+deleting the AcroForm from sample4 and re-writing it. That is honest, but it is
+not the same as the real case: a scanned or Word-exported PDF never had an
+AcroForm, and its page geometry, resources and media boxes are its own rather
+than a round-trip through this library.
+
+Worth knowing, though, is that a genuinely fieldless PDF already exists in the
+tree — `internal/formsrv/formsrv_test.go:TestExtractFieldlessIsNotAnError` hand-builds
+one from four objects and checks `fieldless: true`. So the feature is tested against
+a real no-form document; it is only the *browser* acceptance that has never seen
+one, because `testdata/` has nothing but forms and `scripts/acceptance-16.sh` runs
+against sample2. Before the designer is accepted, either check in a fieldless PDF
+or state plainly that acceptance was run on a derived one.
+
 6. **`dispatch` + the Send button.** Proven end to end in a browser: draw a
    text box on a fieldless PDF, type, Save, Send to a party, open the party's
    link, sign, download, and the signed PDF carries both the drawn text and the
@@ -433,6 +499,11 @@ thing that happened is you tested the UI and saw nothing.
   already hold it.
 - **The CSP stays as it is**: `default-src 'self'`, `frame-ancestors 'none'`,
   no remote origin, pdf.js from `/assets`. Thumbnails need no new permission.
+- **Drawn fields stay ordinary fields.** The spike proved `formfill.FillForm` writes
+  into a designer-made field and extract reads it back; that is the whole reason
+  signsrv needs no change. If the real `fielded` step ever needs signsrv to learn a
+  new field kind, the §4 seam has failed and that gets argued about openly rather
+  than patched around.
 - **No migration drops or rewrites an existing column.** v10 only adds a table.
 
 ## 11. Open questions, to settle before coding
@@ -464,6 +535,11 @@ thing that happened is you tested the UI and saw nothing.
 - [ ] the build follows Option B (§4): the designer hands create a PDF and changes
       no request or response shape on the signing path. `git diff` over create
       proves it — the only signing-path change allowed is the widget size (§6).
+- [ ] the fixture gap in §9 is closed: a genuinely fieldless PDF is checked in, or
+      the acceptance says plainly that it derived one
+- [ ] the spike's four library facts still hold after any dependency bump
+      (`AnnotationWidget{}`, value-typed `AcroForm`, no `AnnotationDict.Parent`, plain-string
+      `T` and `V`). Re-running them costs a second; rediscovering them does not
 - [ ] `form_layouts` exists in a fresh database and in one migrated from v9
 - [ ] Save and reload keeps every drawn box, in the same place on the page
 - [ ] double-click edits the text of an existing box, on the page and in storage
