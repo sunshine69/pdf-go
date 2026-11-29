@@ -355,14 +355,50 @@ CREATE INDEX IF NOT EXISTS idx_form_layouts_sha ON form_layouts(document_sha);
 conventions as the rest of the API — the `{field: {message, allowed}}` 400 shape
 and `application/problem+json`, `docs/00-overview.md` §7):
 
-| Method and path | Job |
-|---|---|
-| `POST /api/v1/designer/upload` | PDF in, `{sha, pages, size, layouts}` out. Rejects encrypted with 400 `encrypted`. |
-| `GET /api/v1/designer/{sha}/document` | the PDF the page and the thumbnails are drawn from, cached 1 h with an `ETag` — the revalidation contract `forms/preview` already proves. pdf.js draws every page and every thumbnail from this one response, so there is no per-page route. |
-| `PUT /api/v1/designer/{sha}/layout` | save the whole set of drawn boxes (not a patch — the set) |
-| `GET /api/v1/designer/{sha}/layout` | read them back, so a reload keeps the drawing |
-| `POST /api/v1/designer/{sha}/fielded` | the flattened PDF **with** those widgets: the artifact signsrv will be given |
-| `POST /api/v1/designer/{sha}/dispatch` | the fielded PDF plus parties → `POST /api/v1/envelopes`, envelope id and links back |
+| Method and path | Job | Scope |
+|---|---|---|
+| `POST /api/v1/designer/upload` | PDF in, `{sha, pages, size, layouts}` out. Rejects encrypted with 400 `encrypted`. | `envelope:read` |
+| `GET /api/v1/designer/{sha}/document` | the PDF the page and the thumbnails are drawn from, cached 1 h with an `ETag` — the revalidation contract `forms/preview` already proves. pdf.js draws every page and every thumbnail from this one response, so there is no per-page route. | `envelope:read` |
+| `PUT /api/v1/designer/{sha}/layout` | save the whole set of drawn boxes (not a patch — the set) | `envelope:write` |
+| `GET /api/v1/designer/{sha}/layout` | read them back, so a reload keeps the drawing | `envelope:read` |
+| `POST /api/v1/designer/{sha}/fielded` | the flattened PDF **with** those widgets: the artifact signsrv will be given | `envelope:write` |
+| `POST /api/v1/designer/{sha}/dispatch` | the fielded PDF plus parties → `POST /api/v1/envelopes`, envelope id and links back | `envelope:write` |
+
+**Who may use it — settled: both, on the envelope scopes.**
+
+The two logins are already the same shape. `cmd/signsrv/routes.go` registers every
+route — `/api/v1/envelopes/*` and `/api/v1/admin/*` alike — through `s.api(handler,
+scope...)`, which is `RateLimit` over `RequireAPI(next, scopes...)` and asserts **no
+role at all**. `grep "RoleAdmin" internal/signauth/middleware.go` is empty. A client
+key holding `envelope:read` can already call `GET /api/v1/envelopes`; nothing about
+the designer changes that. So the gate is scope, and the scope is what the work
+needs:
+
+- `envelope:read` on the three reads — `upload`, `document`, `layout`. They look and write
+  nothing to the database.
+- `envelope:write` on the three that make something — `layout` saves a drawing,
+  `fielded` writes a PDF, `dispatch` sends an envelope. This is the scope
+  `POST /api/v1/envelopes` already requires (`routes.go:67-69`), so **dispatch can
+  never be reachable through the designer and unreachable through the API**.
+
+Step 16 set the precedent and the reasoning: `app.js:366` gates the Forms link on
+`envelope:read` because a client holding only `envelope:write` would get 403 from every
+one of its three endpoints. The designer repeats the argument, not the answer —
+it has writes, so offering the link on `envelope:read` would load a canvas the
+operator then cannot Save from:
+
+`// The designer needs both scopes, so offer it on envelope:write — the narrower
+// and rarer grant. A session with read alone gets the workbench, which is the
+// screen whose every endpoint it can actually call.
+if (sessionHolds("envelope:write")) links.push(["/admin/designer", "Designer"]);`
+
+**`admin:write` was the other option, and it is rejected on fact rather than
+taste.** It does not exist — `signauth/middleware.go:328-331` defines exactly three
+scopes, `admin:read`, `envelope:read`, `envelope:write`. And a client key can never
+hold an admin one: the create path validates against a two-entry allowlist
+(`cmd/signsrv/admin.go:742`) and the client form exposes exactly two checkboxes
+(`app.js:1058-1060`). Gating the designer on an admin scope would exclude the
+machine operator by construction *and* invent a scope no other route knows.
 
 `dispatch` is the Save-and-Send button, and it deliberately *calls* the
 envelopes endpoint rather than reimplementing it — one path through consent,
@@ -491,6 +527,11 @@ or state plainly that acceptance was run on a derived one.
   (`docs/security-endpoint-audit.md`) updated with the new routes in the
   Bearer-guarded row.
 - **No plaintext secret in a log line**, and no raw request path either — that
+- **The designer's routes carry a scope, never a role.** `s.api(handler, scope...)`
+  is the only guard, matching every other route in `routes.go`; nothing asserts a
+  role, so an admin session and a client key holding `envelope:write` reach
+  exactly the same six endpoints (§8). If a designer route ever needs more than a
+  scope, that is a new kind of gate entering the API and belongs in the audit doc.
   is item 37 in the `docs/build-and-test.md` ledger, and a catch-all is exactly
   where it regrows.
 - **PDFs stay content addressed and the sha stays byte-derived.** A layout that
@@ -513,9 +554,12 @@ or state plainly that acceptance was run on a derived one.
    produces does land in the library as a document, the moment an envelope is made
    from it — create stores every PDF it is given (§6). So "its own" is about where
    the editing happens, not where the bytes end up.
-2. **Who may use it.** It follows `envelope:write` (it sends), or an
-   `admin:write` gate, or is open to every signed-in account. The nav link must
-   not appear for an account that would only get a 403.
+2. ~~Who may use it — `envelope:write`, an `admin:write` gate, or every signed-in
+   account?~~ **Answered: both operators, on the envelope scopes** —
+   `envelope:read` for the three reads, `envelope:write` for the three writes, nav link on
+   `envelope:write`. `admin:write` does not exist and a client key can never hold an admin
+   scope (`admin.go:742`), so it was rejected on fact. §8 has the reasoning and the
+   line.
 3. **Where the fielded PDF goes.** Upload it as a normal document (it then
    appears in the library, which may be exactly right or noise) or keep it as
    an internal artifact of the layout.
@@ -557,9 +601,13 @@ or state plainly that acceptance was run on a derived one.
       the filled document carries, and no layout row is needed once an envelope
       exists. The grep is the check — `grep -rn 'fill_spec\|fill_json'
       internal/signstore/` stays empty.
-- [ ] the designer's routes appear in `docs/security-endpoint-audit.md` and
-      `scripts/security-probe-sign-endpoints.sh` proves the unauthenticated
-      answers are 401/403
+- [ ] the designer's six routes appear in `docs/security-endpoint-audit.md`, in the
+      Bearer-guarded row, and that row's route count is **re-counted from
+      `routes.go`** rather than carried forward from the 35 it quotes today
+- [ ] the unauthenticated answers on all six are 401/403, proven by
+      `scripts/security-probe-sign-endpoints.sh`; and the scope split is proven too, by a
+      token holding `envelope:read` alone getting 403 from `PUT layout`, `fielded` and
+      `dispatch` while the three reads answer 200
 - [ ] CSP, `X-Frame-Options` and the no-remote-script rule re-proved with the
       designer in the page
 - [ ] the log carries no credential and no raw request path, proven by grep over
