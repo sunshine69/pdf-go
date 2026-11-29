@@ -549,6 +549,9 @@ or state plainly that acceptance was run on a derived one.
 
 ## 11. Open questions, to settle before coding
 
+Five of the six original questions are settled below; the sixth — whether there
+should be a library at all — was raised by this step and deliberately left open.
+
 1. ~~Does the designer work on documents already uploaded to signsrv, or only on
    its own uploads?~~ **Answered: its own uploads, Option B.** The fielded PDF it
    produces does land in the library as a document, the moment an envelope is made
@@ -560,20 +563,87 @@ or state plainly that acceptance was run on a derived one.
    `envelope:write`. `admin:write` does not exist and a client key can never hold an admin
    scope (`admin.go:742`), so it was rejected on fact. §8 has the reasoning and the
    line.
-3. **Where the fielded PDF goes.** Upload it as a normal document (it then
-   appears in the library, which may be exactly right or noise) or keep it as
-   an internal artifact of the layout.
-4. **Does a saved layout get reused across sends of the same document?** That
-   is the point of storing it per sha, but it means the layout is shared between
-   operators, so who may overwrite whose needs a rule.
+3. ~~Where the fielded PDF goes — library document, or internal artifact?~~
+   **Answered: the library, because there is nothing else to put it in.** The
+   choice offered here turned out to be half imaginary, and worth recording so
+   nobody offers it again:
+   - **There is no `documents` table.** `internal/signstore/schema.sql` creates
+     eleven tables — admins, clients, revoked_jtis, envelopes, parties,
+     revisions, consents, batch_queue, mail_queue, events, settings — and
+     migrations v2-v5 add five more (refresh_tokens, revisions_v3, deliveries,
+     downloads, users). Sixteen tables, and not one of them is a document or a
+     library row.
+   - The only mechanism is `store.Put`, which hashes the bytes and names the file
+     after them. `store.go:1278-1280`: if the file already exists it returns the
+     sha immediately — `// immutable: same bytes, same name`.
+   - So "keep it as an internal artifact" would mean building a second way to hold
+     a PDF that nothing else in the tree has, to avoid a problem that does not
+     exist: **nothing lists the storage directory.** The only directory listing in
+     the store is `audit.go:74`, and that walks the **audit** dir, whose files are named
+     by date — not storage. An intermediate PDF therefore cannot make noise,
+     because there is nothing to make noise in. It costs one file, and re-Saving the
+     same drawing over the same bytes costs nothing at all, because identical bytes
+     land on the same name.
+   - Consequence to keep honest: `docs/security-endpoint-audit.md` line 19 describes
+     its Bearer-guarded row as covering `documents`, `envelopes`, events, bundles.
+     `grep "v1/documents" cmd/ internal/` finds no such route. The word is stale —
+     there are two document *reads* under envelopes (`routes.go:74` and `:162`) and no
+     documents collection. Fix that row when the designer's routes are added to it.
+4. ~~Does a saved layout get reused across sends of the same document, and what
+   is the same document?~~ **Answered: same document means the same sha256, and
+   yes — a re-upload offers back what was drawn.**
+   - `document_sha` in the layout table is that sha and nothing looser. Two files with
+     the same title, the same form fields and one differing comma are different
+     documents and get different layouts, which is the point: the layout was drawn
+     on a page, so it is only true of those bytes.
+   - Reuse is therefore the `GET layout` lookup doing its job — upload a PDF, the
+     designer asks for its sha, and if rows come back it draws them instead of
+     starting blank. Nothing extra to build; it is the same read a reload uses.
+   - **The overwrite rule falls out of a rule already in §10: `PUT layout` writes the
+     whole set, so last save wins the document.** Two operators who both had the
+     same layout open will silently replace each other, and that is not a bug — it
+     is what `UNIQUE (document_sha, name`) plus a whole-set write means when a layout
+     is a property of the bytes rather than of the person. `created_by` says who drew
+     it and `created_at` when; neither is a permission. If it ever needs to be one,
+     that is optimistic concurrency and a new column and an `If-Match`, and it is
+     argued about then rather than assumed now.
+   - The sharp edge to test, not to discover: the sha is of the bytes as uploaded,
+     and re-exporting the same form from Word produces different bytes. So the
+     answer `same document = same sha` is precise *and* narrow — a re-exported copy
+     starts blank. Say that in the quickstart so an operator is not surprised.
 5. **What a radio group is in the toolbox.** Radio children have to agree on a
    group name, so the tool needs a "which group" step the other kinds do not.
-6. **Does a drawn signature box keep the size it was drawn at?** That is the
-   `widget_w`/`widget_h` finding in §6 — two columns, a field on
-   `signflow.Widget`, and a change on the signing path. In the designer, or as a
-   separate fix first? Until one of them lands, a box drawn at one size signs at
-   another.
+6. ~~Does a drawn signature box keep the size it was drawn at, and does that
+   belong in the designer or land first?~~ **Answered: it defaults to 220x80, the
+   operator may drag it to any size, and it belongs in the designer — the
+   separate-fix question was a false choice.**
+   - `signpdf.AppearanceWidth/Height = 220/80` is the de facto signature field size and
+     stays the default the toolbox drops on the page. Dragging resizes it.
+   - **The columns land in v10 regardless.** They are not a signing-path change in
+     waiting — a drawn *field* box needs its `w`/`h` from the first day the designer
+     saves anything, and a signature box drawn on the same page is the same kind of
+     datum. Asking whether to fix the size `in the designer or separately` implied
+     they might be separable. They are not: both come from a dragged rectangle.
+   - What is genuinely still open, and now the only real question here: **no scaling
+     code exists.** `appearance.go:33-34` states the appearance is drawn in a coordinate
+     space of its own, 220x80, with `signatureSize/nameSize/dateSize = 26/9/8` as fixed
+     numbers in that space. So a box drawn at 440x160 can be honoured two ways —
+     map the 220x80 space onto the drawn rect, which scales the glyph, or keep the
+     glyph at its size and grow the whitespace. The spike does not settle which,
+     because it never drew a signature. Decide with the drawing in front of you
+     rather than from here.
+   - Untouched by any of this: an **envelope** whose widget size came from the old
+     four columns still signs at 220x80, because nothing reads `widget_w`/`widget_h`
+     yet (`grep` for them in `internal/signflow/` is empty). The designer will write
+     those columns; the batch runner still has to read them. That is §6's finding
+     and it does not go away.
 
+7. **Should there be a library at all?** Not a designer question, and the designer
+   neither creates nor removes the need — but the designer is the first feature
+   that wants to browse saved PDFs, so it is the first step where the gap is
+   visible. Today a PDF is reachable only by sha256, and only through an envelope
+   (§5). Nothing in this step depends on the answer: the designer uploads, and
+   upload has always worked. Worth a decision of its own, separately.
 ## 12. Signoff
 
 - [ ] the build follows Option B (§4): the designer hands create a PDF and changes
@@ -586,6 +656,7 @@ or state plainly that acceptance was run on a derived one.
       `T` and `V`). Re-running them costs a second; rediscovering them does not
 - [ ] `form_layouts` exists in a fresh database and in one migrated from v9
 - [ ] Save and reload keeps every drawn box, in the same place on the page
+      on a re-upload of the same bytes
 - [ ] double-click edits the text of an existing box, on the page and in storage
 - [ ] a drawn text box survives the round trip: `fielded` output, fed back to
       `POST /api/v1/forms/extract`, lists the drawn name at the drawn rect
@@ -595,8 +666,10 @@ or state plainly that acceptance was run on a derived one.
       (`signpdf.PartyWidget` stacks them — prove it in the browser, not in code)
 - [ ] a signature box drawn at a given size **signs at that size**, proven by
       measuring the stamp on the downloaded PDF against the rect drawn on screen
-      (today `widgetOf` rebuilds the widget from four columns and the size is
-      lost — §6; a test at the batch layer, not only at create)
+      (the four `envelope_parties` columns exist since v7 but **nothing in the signing
+      path reads them** — `widgetOf` rebuilds the widget from `partyPosition` at the
+      220x80 constant, so the drawn size is lost today; v10 threads it through.
+      A test at the batch layer, not only at create — §6, §11 q6)
 - [ ] nothing is stored that the PDF already says: no column holds a value that
       the filled document carries, and no layout row is needed once an envelope
       exists. The grep is the check — `grep -rn 'fill_spec\|fill_json'
