@@ -68,8 +68,16 @@ func srvStatic(w http.ResponseWriter, r *http.Request, prefix string) {
 		b = versionedHTML(fsys, asset, b)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-	case strings.HasSuffix(name, ".js"):
+	case strings.HasSuffix(name, ".js"), strings.HasSuffix(name, ".mjs"):
+		// .mjs is named explicitly because Go's mime table does not know the
+		// extension and would answer application/octet-stream — and a browser
+		// refuses to run a module script, or to start a Worker from a URL, whose
+		// type is not JavaScript. The vendored pdf.js build is two .mjs files.
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+	case strings.HasSuffix(name, ".wasm"):
+		// WebAssembly.compileStreaming rejects a response it cannot type as wasm.
+		w.Header().Set("Content-Type", "application/wasm")
 		w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
 	case strings.HasSuffix(name, ".css"):
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")

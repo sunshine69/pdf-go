@@ -72,6 +72,19 @@ pdf-go extract forms/Form-18a-General-tenancy-agreement.pdf -o run/schema.json
 pdf-go fields forms/Form-18a-General-tenancy-agreement.pdf
 ```
 
+A client with no shell on the server asks the same question of the service
+instead — same schema, no path on disk, and no envelope yet:
+
+```sh
+curl -s -H "Authorization: Bearer $RUN_KEY" -F template=@forms/Form-18a.pdf \
+  $BASE/api/v1/forms/extract | jq '.fields | length, .pages'
+```
+
+`forms/preview` takes that schema's names plus a fill spec and answers the
+filled PDF itself, so a spec can be checked before a create spends a
+certification signature. Both routes ride `envelope:read`; both refuse a spec
+the way `create` does, naming `spec.fill`.
+
 Form 18A carries 135 fields: 94 text, 39 checkbox, 2 push buttons. The names
 are human-readable (`Rent amount`, `Start date (dd/mm/yyyy)`,
 `Tenant 1 full name/s`), so guessing is *possible* and wrong in ways a tool

@@ -136,6 +136,19 @@ func (s *server) routes() {
 		s.api(s.handleEnvelopeReport, signauth.ScopeEnvelopeRead))
 	s.mux.Handle("GET /api/v1/envelopes/{id}/audit.zip",
 		s.api(s.handleEnvelopeAuditZip, signauth.ScopeEnvelopeRead))
+
+	// The form workbench: extract, preview, report. They ride envelope:read,
+	// because they read a document and write nothing — an extract that lists
+	// fields is not a change to any envelope. Each gets its own bucket rather
+	// than the shared "api" one: both parse a PDF, and the preview fills one,
+	// so a page that polls the workbench must not spend the budget of the
+	// envelope list.
+	s.mux.Handle("POST /api/v1/forms/extract",
+		s.apiBucket(s.handleFormExtract, "forms", s.lim().API, signauth.ScopeEnvelopeRead))
+	s.mux.Handle("POST /api/v1/forms/preview",
+		s.apiBucket(s.handleFormPreview, "forms-preview", s.lim().API, signauth.ScopeEnvelopeRead))
+	s.mux.Handle("POST /api/v1/forms/report",
+		s.apiBucket(s.handleFormReport, "forms-report", s.lim().API, signauth.ScopeEnvelopeRead))
 	// The public signing endpoints. A link token is the credential, so these
 	// are guarded by the signer chain, not by a bearer token. Claim is
 	// rate-limited per address (10/min) because it runs the address check;
@@ -164,6 +177,13 @@ func (s *server) routes() {
 		srvStatic(w, r, "/admin/")
 	})
 	s.mux.HandleFunc("GET /assets/admin/{name}", func(w http.ResponseWriter, r *http.Request) {
+		srvStatic(w, r, "/admin/")
+	})
+	// The vendor tree under the admin app (the pdf.js build, its worker, and the
+	// font/CMap/WASM data it fetches by name) has subdirectories, so it needs a
+	// path-parameter route; the flat {name} route above only matches one
+	// segment, and pdf.js asks for "pdfjs/build/pdf.worker.min.mjs".
+	s.mux.HandleFunc("GET /assets/admin/vendor/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		srvStatic(w, r, "/admin/")
 	})
 

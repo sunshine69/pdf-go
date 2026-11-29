@@ -87,6 +87,11 @@ POST /api/v1/envelopes (multipart: template, title, spec, parties)
   -> store envelope + parties + revision      link token minted HERE, stored HASHED
   -> 201 {envelope, fill.applied, links[]}    links[] carries the only plaintext
 POST /envelopes/{id}/send -> mails each link
+
+# The form workbench: the same two verbs, over the API, before any envelope
+POST /api/v1/forms/extract  multipart template -> fields[], pages, fieldless, schema
+POST /api/v1/forms/preview  template + spec    -> PDF bytes, X-Form-Applied: N
+POST /api/v1/forms/report   template + spec    -> applied[], pages, bytes
 POST /api/v1/sign/{token}/claim   {email}   -> session cookie; gates on STATUS not token
 GET  /api/v1/sign/{token}/envelope          -> carries document_sha (needs claim)
 POST /api/v1/sign/{token}/consent {consent, document_sha, signature_text, image}

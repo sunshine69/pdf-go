@@ -180,6 +180,9 @@ GET    /api/v1/envelopes/{id}/document      current revision
 GET    /api/v1/envelopes/{id}/revisions/{rid}
 GET    /api/v1/envelopes/{id}/report        receipt.json
 GET    /api/v1/envelopes/{id}/audit.zip
+POST   /api/v1/forms/extract                template -> fields, geometry, page count
+POST   /api/v1/forms/preview                template + fill spec -> filled PDF bytes
+POST   /api/v1/forms/report                 template + fill spec -> applied/skipped JSON
 GET    /api/v1/admin/stats | /events | /settings
 POST   /api/v1/admin/settings | /clients | /clients/{id}/revoke
 ```
@@ -216,6 +219,9 @@ conflict, 410 expired, 404 unknown, 429 rate limited.
 | 11 | `11-hardening.md` | limits, audit chain, TLS, deploy |
 | 12 | `12-e2e.md` | end-to-end test, CLI integration, runbook |
 | 13 | `13-users-one-endpoint.md` | users table, caller-minted tokens, chore endpoints |
+| 14 | `14-drafter-notify.md` | the drafter's notice: decline and undeliverable |
+| 15 | `15-form-workbench.md` | extract, preview and report for a template that is not yet an envelope |
+| 16 | `16-wysiwyg-overlay.md` | the page drawn in the workbench, with its fields on top of it |
 
 Order is linear. Steps 08 and 09 can run in parallel with 10 once 07 is signed.
 

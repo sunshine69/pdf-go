@@ -15,7 +15,8 @@ against the throwaway development instance, never against a live agreement.
 |---|---|---|
 | Public | `GET /healthz`, `GET /version`, `POST /api/v1/auth/login`, `POST /api/v1/auth/token`, `POST /api/v1/auth/refresh` | login bucket (3/60s), account lockout |
 | Party-facing | `GET /s/{token}`, `POST /api/v1/sign/{token}/claim`, `GET …/envelope`, `GET …/document`, `POST …/consent`, `POST …/decline`, `DELETE …/session` | link token in the path + its own rate bucket, no bearer token |
-| Bearer-guarded | 29 routes: documents, envelopes, events, bundles, revocations, support scope, admin CRUD | `RequireAPI` + scope + per-endpoint bucket |
+| Static apps | `GET /s/{token}` shell, `GET /admin/`, and the assets each one loads: `GET /assets/{spa,admin}/{name}`, plus `GET /assets/admin/vendor/{rest...}` for the pdf.js build, worker and viewer CSS the form workbench draws its pages with | no bearer token — a `<script type="module">` and a `Worker` started from a URL cannot send an `Authorization` header, so the app authenticates by calling the API, not by being fetched. What is served is fixed by the embed: there is no file parameter, only the paths compiled into the binary, and a request naming anything else (including a `..` traversal) is a 404 rather than a read. See `scripts/acceptance-16.sh` §1 |
+| Bearer-guarded | 35 routes: documents, envelopes, events, bundles, revocations, support scope, admin CRUD, and the three form-workbench reads (`POST /api/v1/forms/extract|preview|report`, `envelope:read`, own buckets) | `RequireAPI` + scope + per-endpoint bucket |
 
 The party-facing family is the attack surface that faces the internet: its
 credential arrives from a link in an email, its input is attacker-controlled,

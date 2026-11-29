@@ -101,8 +101,13 @@ func TestCSPHeaders(t *testing.T) {
 	if !strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("admin CSP = %q", csp)
 	}
-	if strings.Contains(csp, "frame-src") {
-		t.Errorf("admin CSP must not allow frames: %q", csp)
+	// The admin app frames only its own workbench preview, which is a blob: URL
+	// built from bytes it already holds. Nothing else may be a frame here.
+	if !strings.Contains(csp, "frame-src 'self' blob:") {
+		t.Errorf("admin CSP must frame only self and blob: %q", csp)
+	}
+	if strings.Contains(csp, "frame-src 'self' blob: ") || strings.Contains(csp, "blob: http") {
+		t.Errorf("admin CSP frames a remote origin: %q", csp)
 	}
 	if h.Get("X-Frame-Options") == "" {
 		t.Error("admin shell must set X-Frame-Options")

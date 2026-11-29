@@ -7,7 +7,25 @@
      thing in a table row, so the eye lands on the state and nowhere else.
    - One radius scale, one spacing rhythm. Every view is built from el() calls
      in app.js, so alignment has to come from the stylesheet, not from
-     per-page measurements. */
+     per-page measurements.
+   - Element selectors limited to the elements the app itself creates. The form
+     workbench loads pdf.js's own pdf_viewer.css ahead of this file, and that
+     sheet styles the form fields it draws (.annotationLayer .textWidgetAnnotation
+     input, .buttonWidgetAnnotation input, .choiceWidgetAnnotation select) and
+     defines four hundred custom properties at :root. app.js puts a control inside
+     a .field label everywhere it makes one by hand, so the text-control rules
+     below are scoped to .field, and the checkbox, radio and file rules are scoped
+     one level further to .field > :because pdf.js's boxes are also inputs, but
+     nested one level deeper inside the widget container it builds. Two names do
+     collide across the sheets, .page and .hidden, and both are settled
+     deliberately: the vendor sheet is first and wins on geometry, and the
+     [hidden] rule below wins on display.
+
+   What the vendor sheet costs, and why it is still the cheaper option: it is
+   173 KB, of which 169 KB styles toolbars, dialogs and sidebar views this console
+   does not have. The alternative is writing those form-field rules by hand, and
+   every one of them would be a guess about how a widget box is sized and flipped
+   against a page viewport — a guess that breaks the day the vendor is updated. */
 
 :root {
   --ink: #10161d;
@@ -244,14 +262,64 @@ dialog.result::backdrop { background: rgba(16, 22, 29, .45); }
 .field { display: block; margin: 0 0 .9rem; }
 .field label { display: block; margin: 0 0 .3rem; font-weight: 600; font-size: .88rem; }
 .field .hint { display: block; margin-top: .3rem; color: var(--muted); font-size: .82rem; }
-input[type="text"], input[type="email"], input[type="password"], input[type="url"], select {
+.field :is(input[type="text"], input[type="email"], input[type="password"], input[type="url"], select, textarea) {
   width: 100%; max-width: 26rem; padding: .5rem .6rem; font: inherit;
   border: 1px solid var(--line); border-radius: var(--r-sm);
   background: var(--surface); color: var(--ink);
 }
-input:focus { border-color: var(--accent); }
+.field :is(input, textarea, select):focus { border-color: var(--accent); }
+.field > input[type="file"] {
+  font: inherit; color: var(--ink); padding: .45rem .5rem;
+  border: 1px dashed var(--line); border-radius: var(--r-sm); background: var(--bg);
+  max-width: 26rem; width: 100%;
+}
+.field > :is(input[type="checkbox"], input[type="radio"]) { width: auto; margin-right: .5rem; }
 .form-inline { display: flex; gap: .6rem; flex-wrap: wrap; align-items: flex-end; }
 .form-inline .field { margin: 0; }
+
+/* ------------------------------------------------------- form workbench */
+
+/* One row per extracted field: the name and its PDF flags above the control,
+   so the geometry the form carries is visible without a second table. */
+.fields { display: grid; gap: .8rem; }
+.fields .field { margin: 0; }
+.fields .fname { display: block; font-weight: 600; font-size: .9rem; }
+.fields .fmeta { display: block; margin: .15rem 0 .3rem; font-family: var(--mono); }
+.fields input[type="text"], .fields textarea, .fields select { max-width: 32rem; }
+
+/* Which of the two documents is on screen. Both buttons stay visible: the reason
+   to switch is "what did the fill actually change", and a control that only
+   appears once the answer exists is a control nobody finds. */
+.wb-pdf-modes { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; margin: .1rem 0 .7rem; }
+button.wb-mode { font-size: .85rem; padding: .4rem .7rem; }
+button.wb-mode.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.wb-mode.on:hover { background: #0a4d92; border-color: #0a4d92; }
+
+/* The drawn pages. .wb-pdf-page is the app's box and carries the scroll and the
+   spacing; .pdfViewer and .page inside it belong to the vendor sheet, which gives
+   them their width, their background and their --scale-factor from the viewport
+   the JS set. Nothing here sizes .page: overriding it would move the widget layer
+   out of step with the canvas it sits on. */
+.wb-pdf-pages { display: grid; gap: .9rem; justify-items: center; margin: .2rem 0 .5rem; }
+.wb-pdf-page { max-width: 100%; overflow-x: auto; }
+.wb-pdf-page .pdfViewer { padding: 0; }
+.wb-pdf-cap { margin: .3rem 0 0; text-align: center; }
+.wb-pdf-cap.bad { color: var(--bad); }
+
+/* A page is drawn before its widget layer arrives, and a stack of white
+   rectangles reads as broken rather than as in progress, so the pages are dimmed
+   until the draw is done and .ready is set. */
+.wb-pdf:not(.ready) .wb-pdf-pages { opacity: .4; }
+.wb-pdf-pages { transition: opacity .18s ease-out; }
+
+/* The frame underneath is the byte-level answer, so it reads as a separate
+   thing: a rule, not another page of the same document. */
+.preview-slot { margin: 1rem 0 .4rem; padding-top: .6rem; border-top: 1px solid var(--line-soft); }
+.preview {
+  width: 100%; height: 46rem; border: 1px solid var(--line);
+  border-radius: var(--r-sm); background: var(--bg);
+}
+@media (max-width: 700px) { .preview { height: 30rem; } }
 
 /* ------------------------------------------------------------ key reveal */
 

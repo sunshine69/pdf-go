@@ -127,7 +127,7 @@ existed. A **negative value switches that bucket off.**
 | `rate_limit_link` | `RATE_LIMIT_LINK` | `60` | address | Reading the envelope and the document behind a link — what a forwarded link saturates. |
 | `rate_limit_create` | `RATE_LIMIT_CREATE` | `20` | address | A create costs a fill, a certification signature and a TSA round trip: the most expensive call in the service. |
 | `rate_limit_send` | `RATE_LIMIT_SEND` | `30` | address | Also the bucket for `cancel`, `reissue`, `sign`, `sweep` and `audit-write`. |
-| `rate_limit_api` | `RATE_LIMIT_API` | `600` | address | Any other authenticated call. |
+| `rate_limit_api` | `RATE_LIMIT_API` | `600` | address | Any other authenticated call. **The three form-workbench routes (`forms/extract`, `forms/preview`, `forms/report`) are sized by this number but counted in their own buckets**, so a workbench that polls the field list cannot spend the envelope list's budget; `preview` and `report` are separate from `extract` too. |
 | `rate_limit_remind` | `RATE_LIMIT_REMIND` | `2` | **envelope** | Over `rate_limit_remind_window`, not the standard one. |
 | `rate_limit_mail_test` | `RATE_LIMIT_MAIL_TEST` | `6` | address | The admin "send a test mail" button. |
 | `rate_limit_window` | `RATE_LIMIT_WINDOW` | `1m` | — | The span every bucket counts, Go duration. |

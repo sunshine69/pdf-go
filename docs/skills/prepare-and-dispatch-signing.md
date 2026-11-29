@@ -42,18 +42,35 @@ be fooled by the single scope name — it is not a restriction. A machine key
 *less* than an admin, or to avoid holding a human password. It is never a
 prerequisite for filling or dispatching.
 
-**2. Get the field names.** Never guess them. The server does not expose a
-field-listing route, so read them from the local file:
+**2. Get the field names.** Never guess them. The service answers the question
+itself now, so no local tool is needed:
 
 ```sh
-pdf-go extract contract.pdf -o schema.json   # stdout is a human report, not JSON
-jq -r '.fields[].name' schema.json
+curl -sS -H "Authorization: Bearer $A" -F template=@contract.pdf \
+  https://host.example/api/v1/forms/extract | jq -r '.fields[].name, .pages, .fieldless'
 ```
+
+`pdf-go extract contract.pdf -o schema.json` gives the same schema from the
+local file if you have the binary; `fields` prints the same names as a report.
 
 Use only names from this output. A name that is not in the form is a hard
 error, not a silent skip: the fill fails with `unknown field "…"; run extract to
 list the available fields` and the envelope is not created. That error is the
 fast path back to step 2.
+
+Before step 3, you can see the filled document without creating anything:
+
+```sh
+curl -sS -H "Authorization: Bearer $A" -F template=@contract.pdf \
+  -F spec='{"fill":{"values":{"Rent amount":"720"}},"message":"…"}' \
+  -D /tmp/h https://host.example/api/v1/forms/preview > /tmp/preview.pdf
+grep -i x-form-applied /tmp/h        # how many fields the spec actually touched
+```
+
+That is `create`'s fill run over the same bytes: a preview that refuses is a
+create that will refuse, blaming the same field (`spec.fill`), and a preview
+that answers is the PDF `create` will store. Use it when a spec is worth
+checking before a certification signature is spent.
 
 **3. Create, fill and address in ONE request.** The service fills the form
 itself; nothing is filled locally.

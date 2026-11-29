@@ -368,6 +368,69 @@ field asked about, and `admin users` never carries a secret.
 > from argv · [x] `admin:read` ungrantable to an account · [x] the run's
 > log-redaction phase covers `JWT_SECRET` and the minted token.
 
+### Step 15 — the form workbench
+
+```sh
+go test -count=1 ./internal/formsrv
+go test -count=1 -run 'TestForm' ./cmd/signsrv
+```
+Proven: the field view carries names, types and geometry plus a page count; a
+document with no AcroForm answers with `fieldless: true` instead of an error,
+while bytes that are not a PDF answer with one; the preview returns PDF bytes
+inline with the applied count in a header; a specification that previews is a
+specification that creates, because both run the strict fill and both blame
+`spec.fill`; the report lists what was applied and the re-extracted schema;
+the three endpoints grow no table and leave no file in storage or the outbox;
+each needs a token with `envelope:read`, and a key holding only `envelope:write`
+is refused with `insufficient_scope` before the upload is read; both spec shapes
+are accepted, and a wrapped one previews as the bytes it creates with; an
+oversized template is refused before its bytes are parsed; the workbench buckets
+are separate from the shared `api` bucket and from each other.
+`scripts/acceptance-15.sh` runs the same walk over the API and was executed.
+
+The panel was checked by loading it in a browser (`#/admin/forms`, logged in as
+the dev admin): 18 field rows for `testdata/sample2.pdf`, a preview frame, and
+`5 fields applied`. That is how the CSP bug was found — the response was a
+correct 200 PDF and the frame was empty, because a `blob:` frame has no origin
+and `CSPAdmin` had no `frame-src`. The header assertion that let it through was
+`if strings.Contains(csp, "frame-src") { t.Error(...) }`: an assertion of an
+absence is satisfied by the bug it fears. `web/admin/admin_test.go` and
+`cmd/signsrv/signsrv_test.go` now assert the set of framable sources.
+
+> **Verification status:** [x] side-effect free, proven over every table ·
+> [x] preview/create parity on the same bad spec · [x] refusals named by field ·
+> [x] buckets separated, by a test that fills one and shows the other open ·
+> [x] acceptance run of the API walk (`scripts/acceptance-15.sh`) ·
+> [ ] *the same walk against `test-pdfsign.kaykraft.org`* is **TODO**: that
+> instance runs the release before this step and answers 404 `no such endpoint`
+> on these paths. It becomes reachable at the deploy that carries this tree.
+
+### Step 16 — the page drawn under the fields
+
+```sh
+go test -count=1 ./web/admin
+sh scripts/acceptance-16.sh        # throwaway instance on :8097
+```
+
+Proven without a browser: the pdf.js build bundle, worker and viewer sheet are
+embedded and served under `/assets`, so nothing is fetched from a CDN; the app
+names `AnnotationLayerBuilder`, so the assertion cannot be satisfied by the files
+alone; both directions of the page/list sync exist **and** are called; the filled
+document's widgets are set from the values that preview sent; the answer's layer
+is made `inert` rather than disabled; and a group whose state cannot be matched to
+a widget is named in the page's own line. Two of those read a *function body*
+rather than the file — the plain-string version of the byte-lifetime test passed
+while the code was wrong, because `dropPreview` and `dropPreviewFrame` both
+mention the blob URL.
+
+Everything else about this step is only visible in a browser, which is how all
+four of its findings were found: the preview handler nulling the bytes it had just
+been given (a correct 200 PDF, drawn as the template), pdf.js's radio widgets
+dropped from the filled document but not from the template, and two imports
+resolved in parallel drawing pages with no widgets and no warning. The walk is
+§5 of `docs/steps/16-wysiwyg-overlay.md`; it was run against the dev instance, and
+against the live instance it is the same open box step 15 left.
+
 ## 4. TODO ledger — the checks that do not exist yet
 
 Every item below is a **gap I am not pretending is closed**. None is a service
@@ -451,6 +514,8 @@ so an attacker-influenced title cannot become markup in the party's page or mail
 | 11 | log rotation not verified | `deploy/signsrv.service` ships a logrotate file; nothing runs it |
 | 11 | TLS not verified on a real deployment | the reference Caddyfile is committed; the acceptance run is loopback plain HTTP in dev mode, which `checkconfig` permits. It no longer refuses a public bind — a listener outside loopback is a warning, so nothing in the suite proves a real deployment terminates TLS |
 | 12 | no negative check for **concurrency** (two parties consenting at the same moment) | the last-consent enqueue is tested for one consent, not for two racing consents |
+| 16 | no assertion that the **drawn pages are pdf.js's own** beyond the files and the constant — e.g. the built-in appearance stream of a check box actually painted | the version pin, the `AnnotationLayerBuilder` name and the served bytes are all asserted; whether a browser rastered the layer is not |
+| 16 | no browser-level assertion that the **drawn canvas** holds a typed value | acceptance-16 proves the value is in the answer's bytes; only the manual walk (§5 of step 16) measures dark pixels in the field's rect |
 | 12 | no negative check for **delivery of a document whose gate-2 sha was recomputed after the queue** | gate 2 is tested on a tampered input; the reissue-then-batch path is tested, the race is not |
 
 ### 4.5 Signoff boxes still unticked
@@ -461,6 +526,9 @@ docs/steps/03-auth.md       5 boxes
 docs/steps/07-consent.md    5 boxes
 docs/steps/08-spa.md        4 boxes
 docs/steps/12-e2e.md        4 boxes
+docs/steps/15-form-workbench.md   2 boxes  (both the live-instance walk)
+docs/steps/16-wysiwyg-overlay.md  2 boxes  (the live-instance walk, and /FT on
+                                           the appended radio widgets)
 ```
 Steps 01, 04, 05, 06, 09, 10, 11 are ticked. For the unticked ones, the
 "proven by named tests" lines above tell you which boxes can be ticked from a

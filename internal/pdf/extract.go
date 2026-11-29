@@ -136,18 +136,38 @@ func fieldPage(doc *model.Document) map[*model.AnnotationDict]int {
 	return out
 }
 
-// Extract reads the AcroForm of a document and returns its metadata.
+// ExtractBytes reads the AcroForm of a document held in memory. It is Extract
+// for a document that is bytes in a variable rather than a file on disk: the
+// signing service receives a template as an upload and the CLI receives a path,
+// so the extraction lives in extractDoc and these two are thin wrappers.
 //
-// Fields are sorted by name so the output is stable across runs, which
-// matters when a schema is stored, diffed, and fed back to `fill`.
-func Extract(path string, password string) (schema.FormSchema, error) {
-	var out schema.FormSchema
+// Fields are sorted by name so the output is stable across runs, which matters
+// when a schema is stored, diffed, and fed back to `fill`.
+func ExtractBytes(data []byte, password string) (schema.FormSchema, error) {
+	doc, _, err := reader.ParsePDFReader(bytes.NewReader(data), reader.Options{UserPassword: password})
+	if err != nil {
+		return schema.FormSchema{}, fmt.Errorf("read pdf: %w", err)
+	}
+	// Pages are addressed by index, so flatten the tree once.
+	_ = doc.Catalog.Pages.Flatten()
+	return extractDoc(&doc, "upload")
+}
 
+// Extract reads the AcroForm of a file on disk, which is what the CLI is given.
+func Extract(path string, password string) (schema.FormSchema, error) {
 	doc, _, err := Load(path, password)
 	if err != nil {
-		return out, err
+		return schema.FormSchema{}, err
 	}
-	out.Source = path
+	return extractDoc(doc, path)
+}
+
+// extractDoc is the whole extraction: the fields, their geometry, and the
+// page table. source is only the name the report carries.
+func extractDoc(doc *model.Document, source string) (schema.FormSchema, error) {
+	var out schema.FormSchema
+
+	out.Source = source
 	out.NeedsAppearances = doc.Catalog.AcroForm.NeedAppearances
 
 	acro := doc.Catalog.AcroForm

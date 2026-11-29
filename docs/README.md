@@ -21,6 +21,7 @@ off, kept for the reasoning, not authoritative on behaviour).
 | [`DEB-PACKAGE.md`](DEB-PACKAGE.md) | the Debian package: building it, what an install sets up, first-boot modes, upgrade and purge semantics |
 | [`security-endpoint-audit.md`](security-endpoint-audit.md) | the endpoint audit: every probe and its answer, the findings and fixes, the residual risks accepted |
 | [`tsa-roadmap.md`](tsa-roadmap.md) | timestamps: the policy, the options, the tests still to write |
+| [`proposal-wysiwyg-form-overlay.md`](proposal-wysiwyg-form-overlay.md) | the proposal the overlay was built from: rendering the page and drawing its fields on top, and the library research behind picking `pdfjs-dist`. What shipped is `steps/16-wysiwyg-overlay.md` |
 
 At the repository root:
 
@@ -47,7 +48,7 @@ the code or with `QUICK-START.md`, the code wins.
 | Doc | For |
 | --- | --- |
 | `00-overview.md` | the original system design, data model and step list |
-| `steps/01-layout.md` … `steps/14-drafter-notify.md` | one document per implementation step, each ending in a reviewer's **Signoff** block |
+| `steps/01-layout.md` … `steps/17-form-designer.md` | one document per implementation step, each ending in a reviewer's **Signoff** block. `17-form-designer.md` is the current one, and it is still a brief rather than a build |
 | `build-and-test.md` | how to build, and how each step was tested by hand |
 | `runbook-e2e.md` | the acceptance run: how to run the end-to-end test and read a failure |
 
@@ -60,5 +61,6 @@ Conventions used by every step doc:
 - `Signoff` — empty checkboxes. The implementer does not tick them; the reviewer does.
 
 The `scripts/acceptance-NN.sh` harnesses belong to these docs. Only the steps
-whose script still exists are runnable today (01, 04, 05); the rest of the daily
-verification is `go test ./...`, `e2e/run.sh`, and the skill document.
+whose script still exists are runnable today (01, 04, 05, 15; step 14's live walk
+is `scripts/drafter-notify-live.sh`); the rest of the daily verification is
+`go test ./...`, `e2e/run.sh`, and the skill document.
