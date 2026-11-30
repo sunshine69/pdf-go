@@ -78,7 +78,9 @@ Verified against this tree, with the file each fact came from:
   count, and the byte count is asserted to be the storage file's size rather
   than an API echo. That sha is the natural key for a saved layout.
 - **Migrations run at startup** and stop at v9
-  (`internal/signstore/schema_v9.go` is the newest). A layout table is v10.
+  (`internal/signstore/schema_v9.go` is the newest). The layout table and the
+  widget size columns are the next two migrations, in whichever order they land
+  (§9 step 0).
 - **The admin app is served by signsrv**, so a designer added to it needs no
   second deploy, no new CSP, and no new auth: it is the same session cookie,
   the same bearer, the same origin.
@@ -114,7 +116,7 @@ boxes into a document?** The answer decides roughly half the work, so it goes
 here rather than being discovered at line 400.
 
 **Option A — one server: signsrv learns to create fields.**
-A new `forms/layout` save endpoint, a v10 migration for
+A new `forms/layout` save endpoint, a migration for
 `template_layouts`, and `forms/preview` grows a `layout` part so preview shows
 boxes that do not exist yet. The catch is that "fill these values" must then
 *create* a field at a rect with an appearance stream. That is a change inside
@@ -286,13 +288,16 @@ Two consequences of that flow, both of which decide a designer detail:
 `signflow.Widget` is only `{Field, Page, X, Y}` — no size — and `envelopes` has
 only `widget_field`, `widget_page`, `widget_x`, `widget_y` (added in v7). The
 batch runner rebuilds the widget with `widgetOf()` from those four columns, so
-**the size a caller passes in is dropped between create and signing.** No test
-in the tree passes `w` or `h` in a widget, so nothing noticed.
+**there is no size to carry at all: the HTTP API has never accepted one, and the
+batch therefore always signs at the default.** Not a regression to fix but a
+column and a field to add — which is why §9 step 0 builds them rather than
+"restoring" anything. No test in the tree passes `w` or `h` through the API, so
+nothing noticed.
 
 Consequence for the designer: a signature box drawn on screen at one size signs
 at another. Two ways out, and they are not equivalent:
 
-- **v10 also adds `widget_w` and `widget_h`** and threads them through
+- **The next migration adds `widget_w` and `widget_h`** (§9 step 0) and threads them through
   `signflow.Widget`, `widgetOf` and create. It touches the signing path, so it
   needs a test at the batch layer as well as at create.
 - Or the designer bakes the drawn size into the appearance and accepts 220x80 at
@@ -327,7 +332,7 @@ rather than eyeballed.
 
 ## 8. The shape
 
-**Storage** — `form_layouts`, migration v10. `document_sha` ties a layout to
+**Storage** — `form_layouts`, at the next free migration number. `document_sha` ties a layout to
 the bytes it was drawn on, which is what makes it safe: if the file changes,
 the sha changes, and the layout does not silently lie about the new page.
 
@@ -433,8 +438,19 @@ stay as they are:
 Each step ends with something I can show you in the browser, because the last
 thing that happened is you tested the UI and saw nothing.
 
-1. **v10 migration + the layout table + `PUT`/`GET layout`.** Proven by a unit
-   test that round-trips a box and one that a reload returns what was saved.
+0. **First, a step that is not the designer.** Thread the signature box size
+   through the signing path on its own: add `widget_w` / `widget_h` to `envelopes`,
+   widen `signflow.Widget` from `{Field, Page, X, Y}` to carry `W, H`, and let
+   `widgetOf` pass them on. It changes no behaviour while the columns are NULL, and
+   it is **not entangled with the designer at all** — so it ships as its own step,
+   tested at the batch layer where the size is actually used (§11 q6). Doing it
+   separately keeps a signing-path change out of a UI build. It takes the next free
+   migration number.
+
+1. **A migration + the layout table + `PUT`/`GET layout`.** Proven by a unit test
+   that round-trips a box and one that a reload returns what was saved. Whichever
+   number is free when this lands — v10 if step 0 has not shipped, v11 if it has.
+   The two migrations are independent; neither should assume the other's number.
 2. **Thumbnails in the left column.** pdf.js renders page n at a small scale
    into a canvas; click scrolls the middle pane to that page and rings it.
 3. **The toolbox and drag-to-draw, Text only.** A rect on screen becomes a row
@@ -545,7 +561,9 @@ or state plainly that acceptance was run on a derived one.
   signsrv needs no change. If the real `fielded` step ever needs signsrv to learn a
   new field kind, the §4 seam has failed and that gets argued about openly rather
   than patched around.
-- **No migration drops or rewrites an existing column.** v10 only adds a table.
+- **No migration drops or rewrites an existing column.** The two new migrations
+  add one pair of columns on `envelopes` and one table; neither touches an
+  existing one.
 
 ## 11. Open questions, to settle before coding
 
@@ -554,9 +572,10 @@ should be a library at all — was raised by this step and deliberately left ope
 
 1. ~~Does the designer work on documents already uploaded to signsrv, or only on
    its own uploads?~~ **Answered: its own uploads, Option B.** The fielded PDF it
-   produces does land in the library as a document, the moment an envelope is made
-   from it — create stores every PDF it is given (§6). So "its own" is about where
-   the editing happens, not where the bytes end up.
+   produces does land in storage — the content-addressed directory — the moment an
+   envelope is made from it, because create stores every PDF it is given (§6). It
+   is not yet a *document* anything can list; that is q7. So "its own" is about
+   where the editing happens, not where the bytes end up.
 2. ~~Who may use it — `envelope:write`, an `admin:write` gate, or every signed-in
    account?~~ **Answered: both operators, on the envelope scopes** —
    `envelope:read` for the three reads, `envelope:write` for the three writes, nav link on
@@ -619,33 +638,106 @@ should be a library at all — was raised by this step and deliberately left ope
    separate-fix question was a false choice.**
    - `signpdf.AppearanceWidth/Height = 220/80` is the de facto signature field size and
      stays the default the toolbox drops on the page. Dragging resizes it.
-   - **The columns land in v10 regardless.** They are not a signing-path change in
+   - **The columns land regardless of order.** They are not a signing-path change in
      waiting — a drawn *field* box needs its `w`/`h` from the first day the designer
      saves anything, and a signature box drawn on the same page is the same kind of
      datum. Asking whether to fix the size `in the designer or separately` implied
-     they might be separable. They are not: both come from a dragged rectangle.
-   - What is genuinely still open, and now the only real question here: **no scaling
-     code exists.** `appearance.go:33-34` states the appearance is drawn in a coordinate
+     the *data* might be separable. It is not — both come from a dragged rectangle.
+     What §9 step 0 separates is the **plumbing**: one pair of columns and one
+     thread through the signing path, provable on its own and changing no behaviour
+     while the columns are NULL. Same fact, shipped earlier, so a signing-path
+     change is not buried inside a UI build.
+   - What is genuinely still open, and now the only real question here: **how the
+     drawn size reaches the ink.** Now traced: `appearance.go:392` calls
+     `pdfsign.NewAppearance(AppearanceWidth, AppearanceHeight)` — the appearance
+     *stream* is built at 220x80 whatever the widget is, and `w.W`/`w.H` are used
+     only to place and size the **rect** (`appearance.go:210-213`). So threading the
+     size through gets you a rect at the drawn size with a 220x80 stream inside it.
+     A viewer is *expected* to scale the stream's `/BBox` onto the rect — that is
+     the normal rule, but nothing in this tree proves it, so it is the first thing
+     to put in front of a browser rather than something to rely on. If it holds,
+     the designer needs no drawing code at all: thread the size, and the glyph
+     scales by itself. If it does not, one of the two options below is needed.
+     The spike cannot say, because it never drew a signature. `appearance.go:33-34` states the appearance is drawn in a coordinate
      space of its own, 220x80, with `signatureSize/nameSize/dateSize = 26/9/8` as fixed
      numbers in that space. So a box drawn at 440x160 can be honoured two ways —
      map the 220x80 space onto the drawn rect, which scales the glyph, or keep the
      glyph at its size and grow the whitespace. The spike does not settle which,
      because it never drew a signature. Decide with the drawing in front of you
      rather than from here.
-   - Untouched by any of this: an **envelope** whose widget size came from the old
-     four columns still signs at 220x80, because nothing reads `widget_w`/`widget_h`
-     yet (`grep` for them in `internal/signflow/` is empty). The designer will write
-     those columns; the batch runner still has to read them. That is §6's finding
-     and it does not go away.
+   - **Correcting what this document said earlier, because it was wrong twice:**
+     it claimed `envelope_parties.widget_w`/`widget_h` have existed since v7 and that
+     nothing reads them. Neither is true. The table is `parties`, not `envelope_parties`,
+     and v7 added its four columns to `envelopes` — `widget_field`, `widget_page`,
+     `widget_x`, `widget_y` — and **all four are live**: create writes them
+     (`store_tx.go:58`) and the batch reads them back through `widgetOf`
+     (`batch.go:600`). **There is no `widget_w` or `widget_h` anywhere in the tree**
+     (verified: `grep -rn widget_ --include=*.go --include=*.sql` returns only those four,
+     plus `token_raw` on parties from v8). So there was nothing to clean up, and the gap is
+     not "a column nobody reads" — it is **no column at all**, which is what §6
+     describes correctly: a size dropped between create and signing.
+   - **A sweep for dead columns was run.** Every column in the base schema and in
+     migrations v2-v9 was collected (77 names) and counted against every `.go`
+     file under `internal/` and `cmd/` that is not a test and not a migration.
+     **Zero columns are unreferenced**, and the 10 least-referenced are all
+     accounted for (`widget_field`, `widget_page`, `widget_x`, `widget_y` at two
+     each — written by create, read by `widgetOf`). The suspicion that started
+     this, that v7's coordinates sat unused, was the opposite of the fact. **So
+     this step's migration adds, and does not clean — with one exception the
+     sweep could not see, below.**
+   - **But the sweep had a blind spot worth naming, and it found one real
+     candidate.** It counted references by *column name*, which misses a column
+     stored under a Go name of its own — and that is exactly what
+     `consents.appearance_json` is: the field is `Consent.Appearance`, so the name
+     appears only twice, both times inside a column list. Traced by hand: it is
+     **written** at consent (`consent.go:254`, recording content type, width, height, byte
+     count and "has_image" for the uploaded signature), **read back** by both
+     `GetConsentByParty` and `ListConsents`, **asserted by tests** — and rendered
+     **nowhere**. Neither the receipt (`receipt.go` shows `signature_text` and
+     `consent_at`) nor the evidence zip (`admin.go:457`) ever puts it in front of a
+     human. So it is evidence collected and kept but never presented.
+   - **Not this step's call, and not a delete-by-default.** It is deliberate in
+     `docs/steps/07-consent.md`:61,69 — it was designed as part of the consent record. In a
+     signing system an unused-but-recorded fact is usually an audit field waiting
+     for a reader, not cruft, and the honest options are to **render it in the
+     receipt** (one line, and it is genuinely better evidence: the image the party
+     drew, at what size, at consent time) or to leave it. Dropping it quietly would
+     delete an audit fact to save nothing. Flagged for a decision of its own.
+   - The nearest thing to unused code runs the other way: `signpdf.Widget` *does*
+     have `W, H` and `appearance.go:94-98` reads them, but every caller leaves them zero
+     or sets them to the default (`sign.go:108`), so no signature in this system has
+     ever been anything but 220x80. That plumbing is not dead weight — §9 step 0
+     drives the first real value through it, which beats deleting it.
 
-7. **Should there be a library at all?** Not a designer question, and the designer
-   neither creates nor removes the need — but the designer is the first feature
-   that wants to browse saved PDFs, so it is the first step where the gap is
-   visible. Today a PDF is reachable only by sha256, and only through an envelope
-   (§5). Nothing in this step depends on the answer: the designer uploads, and
-   upload has always worked. Worth a decision of its own, separately.
+7. ~~Should there be a library at all?~~ **Answered: yes, browse every saved PDF,
+   whether or not it has ever been used in an envelope.** It stays its own step —
+   the designer neither needs it nor blocks on it — but the requirement is now
+   settled, and one fact shapes it: **a saved PDF has no name, no size and no
+   date in the database.** `store.Put` keeps only the bytes, under
+   `sha256 + ".pdf"` (`store.go:1277`). So today a library screen could only list 64-character
+   hex strings, and the original filename is **lost at upload** — no column holds
+   it anywhere (`grep -i filename` over the store's models and schema is empty).
+   A list of hashes is not a library an operator can browse.
+   - Every stored PDF *is* reachable today, since nothing ever deletes one: the
+     only `os.Remove` calls in the store clean up its own failed `.tmp` files
+     (`store.go:1286`, `1322`). So a real library does not need to worry about files
+     that no envelope claims — they are all still there.
+   - What it therefore needs, which is not in this step: a `documents` table
+     keyed by sha256, holding the upload's filename, size, page count and time,
+     plus whatever references the sha from elsewhere. The designer's Save is
+     already a save of a PDF into that directory, so the designer's output lands
+     in the library for free the moment that table exists — no extra write.
+   - **It is step 18, and it is a step, not an idea.** The requirement is agreed
+     (browse every saved PDF, used in an envelope or not) and the shape above is
+     what it needs. It is recorded here rather than in
+     `docs/steps/18-document-library.md` only because step 17 is the step that surfaced
+     it; opening that document is the first thing to do when 17 ships, not a
+     decision still pending.
 ## 12. Signoff
 
+- [ ] §9 step 0 shipped **before** the designer, on its own, with a batch-layer test
+      showing a signature honouring a size that is not 220x80 — a create test
+      cannot tell the difference, since create only echoes what it was given (§11 q6)
 - [ ] the build follows Option B (§4): the designer hands create a PDF and changes
       no request or response shape on the signing path. `git diff` over create
       proves it — the only signing-path change allowed is the widget size (§6).
@@ -654,7 +746,10 @@ should be a library at all — was raised by this step and deliberately left ope
 - [ ] the spike's four library facts still hold after any dependency bump
       (`AnnotationWidget{}`, value-typed `AcroForm`, no `AnnotationDict.Parent`, plain-string
       `T` and `V`). Re-running them costs a second; rediscovering them does not
-- [ ] `form_layouts` exists in a fresh database and in one migrated from v9
+- [ ] both new migrations (the `widget_w`/`widget_h` pair and `form_layouts`) apply
+      to a fresh database **and** to one that already has the other, under
+      whichever numbers they actually took — four cases, not two, because the
+      order is not fixed (§9 steps 0 and 1)
 - [ ] Save and reload keeps every drawn box, in the same place on the page
       on a re-upload of the same bytes
 - [ ] double-click edits the text of an existing box, on the page and in storage
@@ -666,10 +761,14 @@ should be a library at all — was raised by this step and deliberately left ope
       (`signpdf.PartyWidget` stacks them — prove it in the browser, not in code)
 - [ ] a signature box drawn at a given size **signs at that size**, proven by
       measuring the stamp on the downloaded PDF against the rect drawn on screen
-      (the four `envelope_parties` columns exist since v7 but **nothing in the signing
-      path reads them** — `widgetOf` rebuilds the widget from `partyPosition` at the
-      220x80 constant, so the drawn size is lost today; v10 threads it through.
-      A test at the batch layer, not only at create — §6, §11 q6)
+      (there is no column to lose it from: `envelopes` has had `widget_field`,
+      `widget_page`, `widget_x`, `widget_y` since v7 and all four are read by
+      `widgetOf`, but **no width or height exists anywhere** — not in the schema,
+      not in `signflow.Widget`, which is `{Field, Page, X, Y}`. `signpdf.Widget`
+      has `W, H` and defaults them to 220x80, so every signature today lands at
+      220x80 however it was drawn. §9 step 0 adds the columns and the thread; a
+      test at the batch layer, not only at create, because create only echoes what
+      it was given — §6, §11 q6)
 - [ ] nothing is stored that the PDF already says: no column holds a value that
       the filled document carries, and no layout row is needed once an envelope
       exists. The grep is the check — `grep -rn 'fill_spec\|fill_json'
