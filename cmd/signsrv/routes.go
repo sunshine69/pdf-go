@@ -149,6 +149,24 @@ func (s *server) routes() {
 		s.apiBucket(s.handleFormPreview, "forms-preview", s.lim().API, signauth.ScopeEnvelopeRead))
 	s.mux.Handle("POST /api/v1/forms/report",
 		s.apiBucket(s.handleFormReport, "forms-report", s.lim().API, signauth.ScopeEnvelopeRead))
+	// The form designer. The three reads ride envelope:read and the three writes
+	// envelope:write, which is the scope POST /api/v1/envelopes already requires —
+	// so dispatch can never be reachable through the designer and unreachable
+	// through the API. The document is its own bucket: it serves a whole PDF for
+	// pdf.js to draw every page and thumbnail from, and it is the one /api/
+	// response that is cached, so it should not spend the envelope list's budget.
+	s.mux.Handle("POST /api/v1/designer/upload",
+		s.apiBucket(s.designerUpload, "designer", s.lim().API, signauth.ScopeEnvelopeRead))
+	s.mux.Handle("GET /api/v1/designer/{sha}/document",
+		s.apiBucket(s.designerDocument, "designer-doc", s.lim().API, signauth.ScopeEnvelopeRead))
+	s.mux.Handle("GET /api/v1/designer/{sha}/layout",
+		s.apiBucket(s.designerLayoutRead, "designer", s.lim().API, signauth.ScopeEnvelopeRead))
+	s.mux.Handle("PUT /api/v1/designer/{sha}/layout",
+		s.apiBucket(s.designerLayoutSave, "designer", s.lim().API, signauth.ScopeEnvelopeWrite))
+	s.mux.Handle("POST /api/v1/designer/{sha}/fielded",
+		s.apiBucket(s.designerFielded, "designer-fielded", s.lim().API, signauth.ScopeEnvelopeWrite))
+	s.mux.Handle("POST /api/v1/designer/{sha}/dispatch",
+		s.apiBucket(s.designerSend, "designer-send", s.lim().API, signauth.ScopeEnvelopeWrite))
 	// The public signing endpoints. A link token is the credential, so these
 	// are guarded by the signer chain, not by a bearer token. Claim is
 	// rate-limited per address (10/min) because it runs the address check;

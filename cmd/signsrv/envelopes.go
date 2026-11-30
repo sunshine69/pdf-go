@@ -154,18 +154,27 @@ func (s *server) handleCreateEnvelopes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.createAndAnswer(w, r, actor, template, body)
+}
+
+// createAndAnswer runs the create and writes its answer. It is a method rather
+// than inline because the designer's Send button needs the identical thing and
+// must not have its own copy: consent, the gate checks, the audit trail and the
+// mail queue all hang off this one call, and a second implementation would be a
+// second place for the consent wording to drift.
+func (s *server) createAndAnswer(w http.ResponseWriter, r *http.Request, actor string,
+	template []byte, body createBody) {
+
 	req := signflow.CreateRequest{
-		Template:  template,
-		Title:     body.Title,
-		Parties:   body.Parties,
-		Widget:    body.Widget,
-		Subject:   body.Subject,
-		Message:   body.Message,
-		Actor:     actor,
-		LinkBase:  s.cfg.PublicURL,
-		ExpiresIn: linkTTL(s.cfg, body.ExpiresIn),
-		// Create parses and normalises it; an address that does not parse is a
-		// 400 naming the field, before a byte of the PDF is written.
+		Template:    template,
+		Title:       body.Title,
+		Parties:     body.Parties,
+		Widget:      body.Widget,
+		Subject:     body.Subject,
+		Message:     body.Message,
+		Actor:       actor,
+		LinkBase:    s.cfg.PublicURL,
+		ExpiresIn:   linkTTL(s.cfg, body.ExpiresIn),
 		NotifyEmail: body.NotifyEmail,
 	}
 	req.Fill = body.Fill

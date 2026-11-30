@@ -16,7 +16,7 @@ import (
 var schemaSQL string
 
 // CurrentVersion is the schema version this build expects.
-const CurrentVersion = 10
+const CurrentVersion = 11
 
 type migration struct {
 	version int
