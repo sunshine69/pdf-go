@@ -30,6 +30,14 @@ const (
 	// edge when the fill spec does not name a signature field.
 	margin = 36.0
 
+	// minAppearanceHeight is the shortest stamp that still reads. A drag can
+	// produce any height, and a 4 point box scaled down would carry a name line
+	// at a third of a point — a horizontal rule, not a signature. Height gets a
+	// floor because the three lines need room; width does not, because text
+	// running out of it is a long word clipped at the right, which is what a
+	// narrow box should look like.
+	minAppearanceHeight = 24.0
+
 	// The appearance is drawn in a coordinate space of its own, 220x80. The
 	// numbers below are in that space; TestSignatureImageIsVisibleOnThePage
 	// measures what reaches the page rather than trusting the geometry to hold.
@@ -197,24 +205,69 @@ func inheritBox(v pdflib.Value, key string) pdflib.Value {
 	return pdflib.Value{}
 }
 
+// fitWidgetToPage shrinks a box that cannot fit the page to the largest that
+// can, and reports whether it had to.
+//
+// Refusing to sign is the wrong answer here. The page is the immovable object
+// and the box is the thing someone was drawing on a screen — pdf.js's own
+// default scale is 1.0 but a zoomed-in designer can drag a rect wider than a
+// letter page without leaving the canvas, and a party who has just typed their
+// signature should not be told the document cannot be signed because of it.
+// Clamping the same way placement already clamps the coordinates is the
+// consistent answer: a signature that fits, in the corner it was asked for.
+//
+// The return value matters because of the opposite failure. For this system's
+// whole life the drawn size was ignored, and the fix is only trustworthy if a
+// caller can tell "your size was used" from "your size was too big". So the
+// caller logs it rather than swallowing it.
+func fitWidgetToPage(w Widget, box [4]float64) (Widget, bool) {
+	fit, shrunk := w, false
+	if maxW := box[2] - box[0] - 2*margin; fit.W > maxW && maxW > 0 {
+		fit.W = maxW
+		shrunk = true
+	}
+	// A stamp shorter than its own name and date lines is not legible, so the
+	// floor keeps a degenerate drag from producing a box that renders as a
+	// horizontal line. It is a floor on height only: a narrow stamp is still a
+	// stamp, and the text inside it wraps to whatever width there is.
+	if maxH := box[3] - box[1] - 2*margin; fit.H > maxH && maxH > minAppearanceHeight {
+		fit.H = maxH
+		shrunk = true
+	} else if fit.H < minAppearanceHeight {
+		fit.H = minAppearanceHeight
+		shrunk = true
+	}
+	return fit, shrunk
+}
+
 // placement computes the widget position so the whole appearance sits inside
 // the crop box. A caller-supplied X,Y is respected when it fits; the default
 // is bottom-right, inset by margin. Clamping is deliberate: a signature drawn
 // partly off the printed area is a signature nobody sees.
-func placement(doc *pdfsign.Document, w Widget) (x, y float64, err error) {
+//
+// The size is clamped by the same argument, which is why the widget is returned
+// and the caller rebuilds its appearance from the returned value: a rect sized
+// by the page and an appearance sized by the request would disagree, and the
+// viewer would stretch one to fit the other.
+func placement(doc *pdfsign.Document, w Widget) (x, y float64, out Widget, err error) {
 	w = normalizeWidget(w) // defaults applied here, so callers cannot pass a zero-size widget
 	box, err := cropBox(doc, w.Page)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, w, err
 	}
+	w, _ = fitWidgetToPage(w, box)
 	minX, maxX := box[0]+margin, box[2]-margin-w.W
 	minY, maxY := box[1]+margin, box[3]-margin-w.H
 	if maxX < minX || maxY < minY {
-		return 0, 0, fmt.Errorf("signpdf: page %d crop box %v is too small for a %gx%g signature", w.Page, box, w.W, w.H)
+		// Still reachable, and only for a page too small to hold the minimum
+		// stamp at all — a business card, or a page whose box has been clipped
+		// down near nothing. There is no size left to fall back to there, so an
+		// error is honest rather than a signature printed off the paper.
+		return 0, 0, w, fmt.Errorf("signpdf: page %d crop box %v is too small for a %gx%g signature", w.Page, box, w.W, w.H)
 	}
 	x, y = w.X, w.Y
 	if x <= 0 && y <= 0 {
-		return maxX, minY, nil
+		return maxX, minY, w, nil
 	}
 	if x < minX {
 		x = minX
@@ -228,7 +281,7 @@ func placement(doc *pdfsign.Document, w Widget) (x, y float64, err error) {
 	if y > maxY {
 		y = maxY
 	}
-	return x, y, nil
+	return x, y, w, nil
 }
 
 // winAnsi is the part of WinAnsiEncoding (Microsoft cp1252) that is not the
@@ -383,13 +436,29 @@ func StampTextDropped(text string) bool {
 	return text != "" && StampText(text) == ""
 }
 
-// appearance builds the visual. `text` is the typed signature (the consent
-// text), `name` the party name, `now` the signing time shown on line 3. The
-// handwriting font is embedded from fontData, so the file prints the same on a
-// machine that does not have the font installed. When `image` is present it
-// goes on the left and the text starts to its right.
-func (s *Service) appearance(doc *pdfsign.Document, text, name string, now time.Time, image []byte) *pdfsign.Appearance {
-	app := pdfsign.NewAppearance(AppearanceWidth, AppearanceHeight)
+// appearance builds the visual at the size the widget asks for. `text` is the
+// typed signature (the consent text), `name` the party name, `now` the signing
+// time shown on line 3. The handwriting font is embedded from fontData, so the
+// file prints the same on a machine that does not have the font installed. When
+// `image` is present it goes on the left and the text starts to its right.
+//
+// The size is not cosmetic. pdfsign uses the stream's own width and height for
+// both the appearance BBox and the widget rect it writes, so a stream built at
+// 220x80 produces a 220x80 signature however big Widget.W was asked for — which
+// is the behaviour this system shipped with for its whole life, and the reason a
+// drawn box had no visible effect.
+//
+// The layout therefore scales with the box rather than being pinned to the
+// default. That is the only honest choice for a box that can now be any size: a
+// 90-point-tall stamp cannot have the typed name on line 1 at 26pt, and a
+// 120-point-wide stamp cannot fit the name and date columns beside a 56 point
+// image. Scaling keeps the proportions a reader recognises at every size and
+// degenerates to the original numbers exactly when w is the default — which is
+// what every envelope without a stored size still sends, so existing documents
+// are unaffected.
+func (s *Service) appearance(doc *pdfsign.Document, text, name string, now time.Time, image []byte, w Widget) *pdfsign.Appearance {
+	w = normalizeWidget(w)
+	app := pdfsign.NewAppearance(w.W, w.H)
 	app.Border(1, 0x80, 0x80, 0x80)
 
 	// The typed signature keeps the top line and the full width whether or not
@@ -399,11 +468,29 @@ func (s *Service) appearance(doc *pdfsign.Document, text, name string, now time.
 	// StampText is the gate: it hands the writer WinAnsi bytes, and drops a line
 	// the font dictionary cannot address rather than printing it byte-per-byte
 	// wrong. See StampText for why the limit is WinAnsi and not "any Unicode".
+	// The layout below is authored at the default size and scaled into the box
+	// actually asked for, by these two factors. At the default both are exactly 1,
+	// which is the point: every envelope without a stored size — which is every
+	// envelope this system has ever signed, and every caller that sends no size
+	// today — lands on the arithmetic it landed on before, byte for byte.
+	//
+	// Scaling rather than reflowing is a decision about what a signature stamp
+	// is. It is not a page of responsive text; it is one drawing of three lines,
+	// and a reader who drags it larger expects the same drawing, larger. Growing
+	// the fonts instead would fill a wide box with one enormous word and leave
+	// the name and date lines orphaned under it.
+	//
+	// Nothing floors the factors, so a 20 point box really does get 2 point text:
+	// unreadable, and exactly what was asked for. Clamping here would resurrect
+	// the bug this fixes, where the size a caller named was a suggestion.
+	sx := w.W / AppearanceWidth
+	sy := w.H / AppearanceHeight
+
 	left := textX
 	drawn := StampText(text)
 	if len(s.fontData) > 0 && drawn != "" {
 		font := doc.AddFont(s.fontName, s.fontData)
-		app.Text(drawn).Font(font, signatureSize).Position(textX, AppearanceHeight-30)
+		app.Text(drawn).Font(font, signatureSize*sy).Position(textX*sx, w.H-30*sy)
 	}
 
 	// The image takes its own row under the typed name, with the two small
@@ -413,9 +500,9 @@ func (s *Service) appearance(doc *pdfsign.Document, text, name string, now time.
 	if len(image) > 0 {
 		if img := doc.AddImage(imageName(image), image); img != nil {
 			app.Image(img).
-				Rect(imageRowX, imageRowY, imageRowWidth, imageRowHeight).
+				Rect(imageRowX*sx, imageRowY*sy, imageRowWidth*sx, imageRowHeight*sy).
 				ScaleFit()
-			left = nameDateXImg
+			left = nameDateXImg * sx
 		}
 	}
 
@@ -424,15 +511,15 @@ func (s *Service) appearance(doc *pdfsign.Document, text, name string, now time.
 	// labelled in its unaccented Latin form rather than dropped.
 	if drawnName := StampName(name); drawnName != "" {
 		app.Text(drawnName).
-			Font(pdfsign.StandardFont(pdfsign.Helvetica), nameSize).
+			Font(pdfsign.StandardFont(pdfsign.Helvetica), nameSize*sy).
 			SetColor(0x40, 0x40, 0x40).
-			Position(left, AppearanceHeight-46)
+			Position(left, w.H-46*sy)
 	}
 	date := now.UTC().Format("2006-01-02 15:04:05Z")
 	app.Text("Signed: "+date).
-		Font(pdfsign.StandardFont(pdfsign.Helvetica), dateSize).
+		Font(pdfsign.StandardFont(pdfsign.Helvetica), dateSize*sy).
 		SetColor(0x60, 0x60, 0x60).
-		Position(left, AppearanceHeight-60)
+		Position(left, w.H-60*sy)
 	return app
 }
 

@@ -21,10 +21,12 @@ func TestWidgetSpecOmitsUnsetFlags(t *testing.T) {
 		field        string
 		page         int
 		x, y         float64
+		w, h         float64
 		wantKeys     int
 		wantField    string
 		wantPage     any
 		wantX, wantY float64
+		wantW, wantH float64
 		wantNil      bool
 	}{
 		{name: "nothing asked for", wantNil: true},
@@ -32,9 +34,12 @@ func TestWidgetSpecOmitsUnsetFlags(t *testing.T) {
 		{name: "page only", page: 3, wantKeys: 1, wantPage: 3},
 		{name: "exact spot", page: 3, x: 72, y: 648, wantKeys: 3, wantPage: 3, wantX: 72, wantY: 648},
 		{name: "field and page", field: "Sig", page: 2, wantKeys: 2, wantField: "Sig", wantPage: 2},
+		{name: "size only", w: 260, h: 100, wantKeys: 2, wantW: 260, wantH: 100},
+		{name: "width without height", w: 300, wantKeys: 1, wantW: 300, wantH: 0},
+		{name: "size with placement", page: 2, x: 40, y: 500, w: 260, h: 100, wantKeys: 5, wantPage: 2, wantX: 40, wantY: 500, wantW: 260, wantH: 100},
 	}
 	for _, tc := range cases {
-		got := widgetSpec(tc.field, tc.page, tc.x, tc.y)
+		got := widgetSpec(tc.field, tc.page, tc.x, tc.y, tc.w, tc.h)
 		if tc.wantNil {
 			if got != nil {
 				t.Fatalf("%s: got %v, want the key left out entirely", tc.name, got)
@@ -55,6 +60,23 @@ func TestWidgetSpecOmitsUnsetFlags(t *testing.T) {
 		}
 		if tc.wantY != 0 && got["y"] != tc.wantY {
 			t.Errorf("%s: y is %v, want %v", tc.name, got["y"], tc.wantY)
+		}
+		// A size is only sent when it was asked for: an explicit 0 would be
+		// indistinguishable from "the service decides" in the other direction,
+		// so the key stays out and wantH of 0 means "absent".
+		if tc.wantW == 0 {
+			if _, ok := got["w"]; ok {
+				t.Errorf("%s: unset width was sent as %v", tc.name, got["w"])
+			}
+		} else if got["w"] != tc.wantW {
+			t.Errorf("%s: w is %v, want %v", tc.name, got["w"], tc.wantW)
+		}
+		if tc.wantH == 0 {
+			if _, ok := got["h"]; ok {
+				t.Errorf("%s: unset height was sent as %v", tc.name, got["h"])
+			}
+		} else if got["h"] != tc.wantH {
+			t.Errorf("%s: h is %v, want %v", tc.name, got["h"], tc.wantH)
 		}
 	}
 }

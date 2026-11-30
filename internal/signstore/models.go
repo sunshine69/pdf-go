@@ -129,6 +129,13 @@ type Envelope struct {
 	WidgetPage  int64
 	WidgetX     float64
 	WidgetY     float64
+	// WidgetW and WidgetH are the size the drafter asked for, added in schema 10.
+	// Zero means "no size was named" — which is what every envelope created before
+	// schema 10 means, and what the signing service reads as its own default.
+	// Until this build nothing carried a size at all, so every signature this
+	// system has produced has been 220x80 however it was drawn.
+	WidgetW float64
+	WidgetH float64
 }
 
 // Party is a row of the parties table.

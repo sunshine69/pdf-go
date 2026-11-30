@@ -100,7 +100,7 @@ func (s *Store) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 
 const envelopeCols = "id, title, status, template_sha, filled_sha, current_sha, serial," +
 	" created_by, created_at, updated_at, expires_at, sent_at, delivered_at, cancelled_at, notify_email," +
-	" widget_field, widget_page, widget_x, widget_y, created_by_subject"
+	" widget_field, widget_page, widget_x, widget_y, created_by_subject, widget_w, widget_h"
 
 // CreateEnvelope inserts a new envelope. Status is validated; the allowed
 // transitions are checked by signflow, not here.
@@ -116,12 +116,12 @@ func (s *Store) CreateEnvelope(ctx context.Context, e *Envelope) error {
 	}
 	e.UpdatedAt = timeNow()
 	_, err := s.db.ExecContext(ctx,
-		"insert into envelopes("+envelopeCols+") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"insert into envelopes("+envelopeCols+") values("+strings.Repeat("?,", 21)+"?)",
 		e.ID, e.Title, string(e.Status), e.TemplateSHA, e.FilledSHA, e.CurrentSHA, e.Serial,
 		createdBy(e.CreatedBy), e.CreatedAt, e.UpdatedAt, e.ExpiresAt,
 		e.SentAt, e.DeliveredAt, e.CancelledAt, notifyEmail(e.NotifyEmail),
 		notifyEmail(e.WidgetField), widgetPage(e.WidgetPage), widgetCoord(e.WidgetX), widgetCoord(e.WidgetY),
-		createdBySubject(e.CreatedBySubject))
+		createdBySubject(e.CreatedBySubject), widgetCoord(e.WidgetW), widgetCoord(e.WidgetH))
 	return err
 }
 
@@ -288,7 +288,8 @@ func scanEnvelope(r rowScanner) (*Envelope, error) {
 	err := scanRow(r, &e.ID, &e.Title, &status, &e.TemplateSHA, &e.FilledSHA, &e.CurrentSHA,
 		&e.Serial, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt, &e.ExpiresAt,
 		&e.SentAt, &e.DeliveredAt, &e.CancelledAt, &e.NotifyEmail,
-		&e.WidgetField, &e.WidgetPage, &e.WidgetX, &e.WidgetY, &e.CreatedBySubject)
+		&e.WidgetField, &e.WidgetPage, &e.WidgetX, &e.WidgetY, &e.CreatedBySubject,
+		&e.WidgetW, &e.WidgetH)
 	e.Status = EnvelopeStatus(status)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound

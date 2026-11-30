@@ -90,12 +90,15 @@ curl -sS -X POST -H "Authorization: Bearer $A" \
 auto-detection: nothing scans the document for a "Sign here" line, and no page
 is inferred. `widget` decides it, and omitting it puts every signature in a
 220x80pt box at **X=60, Y=60 on page 1** — the bottom-left corner of page 1,
-which is legal and usually not what you meant.
+which is legal and usually not what you meant. That 220x80 is only the default
+size: `w` and `h` set the box, in the same points the coordinates are in.
 
 ```json
-{"fill":{…},"widget":{"field":"SigClient"}}          // anchor on a form field
-{"fill":{…},"widget":{"page":3}}                     // default corner, page 3
-{"fill":{…},"widget":{"page":3,"x":72,"y":648}}      // exact spot, party 1
+{"fill":{…},"widget":{"field":"SigClient"}}              // anchor on a form field
+{"fill":{…},"widget":{"page":3}}                        // default corner, page 3
+{"fill":{…},"widget":{"page":3,"x":72,"y":648}}         // exact spot, party 1
+{"fill":{…},"widget":{"page":3,"x":72,"y":648,"w":300,"h":120}} // and a bigger box
+{"fill":{…},"widget":{"field":"SigClient","w":260,"h":100}}     // size the drawn field
 ```
 
 Coordinates are PDF points, origin at the **lower-left** of the page, y upwards
@@ -118,9 +121,22 @@ A wrong field name or an out-of-range page **refuses the create** with
 The page is validated against the **filled** document, since `--spec` fill can
 add or drop pages, so page 3 on the template may not be page 3 afterwards.
 
-CLI: `--widget NAME`, `--widget-page N`, `--widget-x X`, `--widget-y Y`
-(the three coordinate flags are the same object; unset flags are omitted so the
-service default applies rather than "page 0").
+CLI: `--widget NAME`, `--widget-page N`, `--widget-x X`, `--widget-y Y`,
+`--widget-w W`, `--widget-h H` (these are all one object; unset flags are
+omitted so the service default applies rather than "page 0" or a zero-size box).
+
+**3b-i. A size that does not fit shrinks; a size that cannot mean anything is
+refused.** `w`/`h` are the box you asked for. If the box is wider or taller than
+the page's crop box it is **shrunk to fit** — the signature prints rather than
+failing the batch — and the server logs `batch signature resized to fit page`
+with the requested and drawn sizes, because silently drawing something other
+than what was asked for is the bug this section is about. If the
+box is taller than the page even after fitting, the batch fails with
+`page N crop box … is too small for a … signature` instead of drawing a stamp
+nobody can read. A negative, NaN, infinite, or absurd value (`w: 5000`) is
+refused at **create**, not at signing: the error names `widget.w` or `widget.h`
+and tells you the widest page in common use is 792 points. `0` means "use the
+default size" and is what every request without these keys already sends.
 - `parties.json` is `[{"email":"…","name":"…","order":1,"title":"…"}]`, and
   `title` may be omitted.
 - Pass both with `-F "name=<file"`, **not** `-F "name=@file"`. `@` produces a

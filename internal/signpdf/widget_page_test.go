@@ -136,7 +136,7 @@ func TestPlacementClampsAStackThatRunsOffTheTop(t *testing.T) {
 	seen := map[float64]int{}
 	for i := 0; i < 3; i++ {
 		w := PartyWidget(Widget{Page: 1, X: WidgetX, Y: base}, i)
-		x, y, err := placement(doc, w)
+		x, y, _, err := placement(doc, w)
 		if err != nil {
 			t.Fatalf("party %d: placement: %v", i, err)
 		}

@@ -54,6 +54,12 @@ type Widget struct {
 	Field string
 	Page  int
 	X, Y  float64
+	// W and H are the size of the box, in points. Zero means "the service
+	// decides", which is what every request before this field existed sends.
+	// They travel to the batch runner the same way Page/X/Y do, so the box a
+	// drafter draws is the box a party signs in; signpdf falls back to
+	// AppearanceWidth/AppearanceHeight when they are zero.
+	W, H float64
 }
 
 // CreateRequest is the validated input of Create. The API parses the multipart
@@ -368,6 +374,8 @@ func (d *Deps) Create(ctx context.Context, r CreateRequest) (*Created, error) {
 		WidgetPage:  int64(r.Widget.Page),
 		WidgetX:     r.Widget.X,
 		WidgetY:     r.Widget.Y,
+		WidgetW:     r.Widget.W,
+		WidgetH:     r.Widget.H,
 	}
 
 	// One transaction for every row. If any insert fails the whole create is

@@ -125,6 +125,7 @@ func usage() {
   pdf-go envelope create --server URL --template in.pdf --spec fill.json \
       --parties parties.json [--title T] [--expires 72h] [--send]
       [--widget NAME | --widget-page N --widget-x X --widget-y Y]
+      [--widget-w W --widget-h H]
       Upload the document and the fill spec, create the envelope, and print
       each party's signing link. The server URL comes from URL, the
       client token from TOKEN (or --token). The links are written to

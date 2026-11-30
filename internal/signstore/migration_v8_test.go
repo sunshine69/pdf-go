@@ -52,7 +52,12 @@ func openAtV7(t *testing.T) *sql.DB {
 		"create table if not exists settings(key text primary key, value text not null, updated_at text not null)"); err != nil {
 		t.Fatalf("settings: %v", err)
 	}
-	for _, m := range migrations {
+	// orderedMigrations, not migrations: the list is assembled partly by init(),
+	// and Go runs those in filename order, which puts schema_v10.go's entry
+	// before schema_v9.go's. Ranging over the raw slice and stopping at the first
+	// entry past preVersion would stop at 10 and miss nothing here by luck — but
+	// the luck is the kind that breaks when the next migration is added.
+	for _, m := range orderedMigrations() {
 		if m.version > preVersion {
 			break
 		}

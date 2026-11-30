@@ -291,7 +291,7 @@ func TestWidgetInsideCropBox(t *testing.T) {
 		t.Fatalf("crop box: %v", err)
 	}
 	// A widget asked for outside the box is clamped inside.
-	x, y, err := placement(doc, Widget{Page: 1, X: 10_000, Y: 10_000})
+	x, y, _, err := placement(doc, Widget{Page: 1, X: 10_000, Y: 10_000})
 	if err != nil {
 		t.Fatalf("placement: %v", err)
 	}
@@ -301,10 +301,51 @@ func TestWidgetInsideCropBox(t *testing.T) {
 	if x < box[0] || y < box[1] {
 		t.Fatalf("widget starts outside the page: %v,%v box %v", x, y, box)
 	}
-	// A tiny page cannot host a signature: that is an error, not a silent
-	// off-page widget.
-	if _, _, err := placement(doc, Widget{Page: 1, W: box[2] - box[0], H: box[3] - box[1]}); err == nil {
-		t.Fatal("a widget as wide as the page was accepted")
+	// A box wider than the page shrinks to the page rather than failing the
+	// signature. A party who has just typed their name should not be told the
+	// document cannot be signed because a designer dragged a rect past the edge
+	// of the canvas, and placement has always clamped the coordinates for exactly
+	// that reason. It was inconsistent for the size not to be clamped the same
+	// way — and inconsistency is worse than either rule on its own.
+	_, _, fitted, err := placement(doc, Widget{Page: 1, W: box[2] - box[0], H: box[3] - box[1]})
+	if err != nil {
+		t.Fatalf("a widget as wide as the page failed: %v", err)
+	}
+	if fitted.W >= box[2]-box[0] || fitted.H >= box[3]-box[1] {
+		t.Errorf("the oversized box was not shrunk: %gx%g into a %gx%g page",
+			fitted.W, fitted.H, box[2]-box[0], box[3]-box[1])
+	}
+	if fitted.W <= 0 || fitted.H < minAppearanceHeight {
+		t.Errorf("shrunk to %gx%g, which is not a signature", fitted.W, fitted.H)
+	}
+}
+
+// placement returns the widget it will actually draw at, which is what a caller
+// building an appearance needs: a rect sized by the page and a stream sized by
+// the request would disagree, and the viewer would stretch one to match the
+// other.
+func TestPlacementReportsTheSizeItWillDrawAt(t *testing.T) {
+	doc, err := openForTest(testPDF(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	// An ordinary request is returned unchanged: the caller's size is the size.
+	_, _, got, err := placement(doc, Widget{Page: 1, X: 60, Y: 60, W: 397, H: 113})
+	if err != nil {
+		t.Fatalf("placement: %v", err)
+	}
+	if got.W != 397 || got.H != 113 {
+		t.Errorf("placement reported %gx%g for a 397x113 request, want it unchanged", got.W, got.H)
+	}
+	// A request with no size is returned at the default, so the caller never has
+	// to know that a zero means anything.
+	_, _, got, err = placement(doc, Widget{Page: 1, X: 60, Y: 60})
+	if err != nil {
+		t.Fatalf("placement: %v", err)
+	}
+	if got.W != AppearanceWidth || got.H != AppearanceHeight {
+		t.Errorf("placement reported %gx%g for a sizeless widget, want the %dx%d default",
+			got.W, got.H, AppearanceWidth, AppearanceHeight)
 	}
 }
 

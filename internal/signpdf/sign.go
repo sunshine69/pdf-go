@@ -76,6 +76,15 @@ type Out struct {
 	SHA256  string
 	Serial  string // hex serial of the certificate used
 	CertPEM string // leaf certificate; Certify returns the CA certificate
+
+	// Widget is the box the signature was actually drawn in, after the size
+	// was fitted to the page. It is reported rather than dropped because a
+	// caller that asked for 400x200 on a page that can only hold 300x200
+	// deserves to be told the stamp is smaller than it requested — the
+	// alternative is silently drawing something nobody asked for, which is
+	// how the size feature first shipped broken. Compare against the widget
+	// you passed in; a difference means the box was resized to fit.
+	Widget Widget
 }
 
 // Service holds the signing state: CA, TSA, appearance font, clock. It is
@@ -305,13 +314,38 @@ func (s *Service) SignParty(ctx context.Context, in []byte, o PartyOptions) (*Ou
 	if w.Field != "" {
 		if a, ok := findFieldWidget(doc, w.Field); ok {
 			w = anchorWidget(w, a)
+			// A size the caller never named comes from the field being anchored
+			// to. "Put the signature on that field" means that field's rectangle,
+			// and a stamp built at the default size ignores the rectangle it was
+			// told to fill — it spills past the box or leaves most of it blank.
+			// An explicit size still wins, because the drafter who drew a box over
+			// the field meant the box.
+			//
+			// The check is against the caller's own widget rather than the
+			// normalised one, because normalising has already replaced "no size"
+			// with the default, and after it the two are indistinguishable.
+			if o.Widget.W <= 0 && a.HasAll {
+				w.W = a.Rect[2] - a.Rect[0]
+			}
+			if o.Widget.H <= 0 && a.HasAll {
+				w.H = a.Rect[3] - a.Rect[1]
+			}
+			if w.W <= 0 {
+				w.W = AppearanceWidth
+			}
+			if w.H <= 0 {
+				w.H = AppearanceHeight
+			}
 		}
 	}
-	wx, wy, err := placement(doc, w)
+	wx, wy, w, err := placement(doc, w)
 	if err != nil {
 		return nil, err
 	}
-	app := s.appearance(doc, o.Signature, o.Name, now, o.Image)
+	// The widget, not the constants, decides the size of what gets drawn. w has
+	// been normalised and anchored by this point, so an appearance anchored to a
+	// field's own rectangle is built at that rectangle's size too.
+	app := s.appearance(doc, o.Signature, o.Name, now, o.Image, w)
 	doc.Sign(key, leaf, s.ca.Cert).
 		Type(pdfsign.ApprovalSignature).
 		Format(pdfsign.PAdES_B_T).
@@ -325,6 +359,13 @@ func (s *Service) SignParty(ctx context.Context, in []byte, o PartyOptions) (*Ou
 		Page(w.Page).
 		Context(ctx)
 	out, err := s.finish(doc, leaf)
+	if err != nil {
+		return nil, err
+	}
+	// w is the box as it was fitted to the page, not as it was requested. A
+	// caller compares this against what it sent to learn the stamp came out
+	// a different size; see Out.Widget.
+	out.Widget = w
 	// The key leaves scope here; nothing keeps a reference to it.
 	key = nil
 	return out, err

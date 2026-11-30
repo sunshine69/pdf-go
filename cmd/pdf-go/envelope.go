@@ -329,24 +329,30 @@ func (f *envelopeFlags) call(method, path string, body io.Reader, contentType st
 // auto-detection: --widget names a field the document already has, and the
 // service refuses the create when that name is absent, precisely so a
 // signature cannot silently land in the default corner.
-func widgetSpec(field string, page int, x, y float64) map[string]any {
-	w := map[string]any{}
+func widgetSpec(field string, page int, x, y, w, h float64) map[string]any {
+	spec := map[string]any{}
 	if field != "" {
-		w["field"] = field
+		spec["field"] = field
 	}
 	if page != 0 {
-		w["page"] = page
+		spec["page"] = page
 	}
 	if x != 0 {
-		w["x"] = x
+		spec["x"] = x
 	}
 	if y != 0 {
-		w["y"] = y
+		spec["y"] = y
 	}
-	if len(w) == 0 {
+	if w != 0 {
+		spec["w"] = w
+	}
+	if h != 0 {
+		spec["h"] = h
+	}
+	if len(spec) == 0 {
 		return nil
 	}
-	return w
+	return spec
 }
 
 // ------------------------------------------------------------- create -------
@@ -367,6 +373,8 @@ func envelopeCreate(args []string) int {
 	widgetPage := fs.Int("widget-page", 0, "page the signature stack is placed on (0 = page 1)")
 	widgetX := fs.Float64("widget-x", 0, "x of the signature stack, PDF points from the left")
 	widgetY := fs.Float64("widget-y", 0, "y of the signature stack, PDF points from the bottom")
+	widgetW := fs.Float64("widget-w", 0, "width of the signature box, PDF points (0 = the service's default)")
+	widgetH := fs.Float64("widget-h", 0, "height of the signature box, PDF points (0 = the service's default)")
 	if err := fs.Parse(args); err != nil {
 		return report.Usage
 	}
@@ -395,7 +403,7 @@ func envelopeCreate(args []string) int {
 	// the service's own default applies, rather than being sent as a zero that
 	// would mean "page 0" or "the origin".
 	doc := map[string]any{"fill": spec}
-	if w := widgetSpec(*widget, *widgetPage, *widgetX, *widgetY); w != nil {
+	if w := widgetSpec(*widget, *widgetPage, *widgetX, *widgetY, *widgetW, *widgetH); w != nil {
 		doc["widget"] = w
 	}
 	if *subject != "" {

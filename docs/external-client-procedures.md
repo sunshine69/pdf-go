@@ -263,10 +263,12 @@ configurable from your side.
 
 ## Signature placement, in one place
 
-A signature box is 220 × 80 pt. `--widget-x` / `--widget-y` set the **first**
-party's box; party `i` is placed 90 pt *above* that, so a stack grows upward
-from one x. Coordinates are PDF points, origin at the **lower-left** of the
-page, y upwards — the same convention as `rect` in the extract schema.
+A signature box is 220 × 80 pt **unless you ask for another size**:
+`--widget-w W --widget-h H` set the box, in the same points the coordinates are
+in. `--widget-x` / `--widget-y` set the **first** party's box; party `i` is
+placed 90 pt *above* that, so a stack grows upward from one x. Coordinates are
+PDF points, origin at the **lower-left** of the page, y upwards — the same
+convention as `rect` in the extract schema.
 
 The consequences that are easy to get wrong:
 
@@ -280,6 +282,12 @@ The consequences that are easy to get wrong:
   same highest legal y and the signatures pile on top of one another — and the
   document still signs and verifies, it just reads wrong. Placing the stack
   higher up a short page is the trap; place the base lower.
+- **A requested size is a request, not a guarantee.** A box taller or wider
+  than the page is shrunk to fit, and the server logs the requested and drawn
+  sizes rather than failing. Ask for 400 × 200 on A4 and you get something
+  smaller; the 90 pt stack step does not grow with your box, so a tall box makes
+  consecutive signatures overlap each other instead of the page edge being the
+  limit. Size the box and the stack step together.
 - **`--widget NAME` anchors the first party only.** The rest fall back to the
   default column. Anchoring one field and expecting a row underneath it is the
   usual surprise. Form 18A has no signature fields at all, so on this form the

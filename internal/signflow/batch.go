@@ -287,6 +287,7 @@ func (d *Deps) runBatchItem(ctx context.Context, item *signstore.BatchItem) (*Ba
 			d.finishBatch(ctx, item, out.Err)
 			return out, out.Err
 		}
+		asked := partyWidget(widgetBase, stackBase+i)
 		signedOut, err := d.Signer.SignParty(ctx, data, signpdf.PartyOptions{
 			Name:      p.Name,
 			Email:     p.Email,
@@ -294,7 +295,7 @@ func (d *Deps) runBatchItem(ctx context.Context, item *signstore.BatchItem) (*Ba
 			Signature: c.SignatureText,
 			Image:     image,
 			Now:       now,
-			Widget:    partyWidget(widgetBase, stackBase+i),
+			Widget:    asked,
 			TSAURL:    d.TSAOverride,
 		})
 		if err != nil {
@@ -308,6 +309,24 @@ func (d *Deps) runBatchItem(ctx context.Context, item *signstore.BatchItem) (*Ba
 			d.finishBatch(ctx, item, out.Err)
 			return out, out.Err
 		}
+		// A size the drafter asked for that the page could not hold was shrunk
+		// to fit. The signature is still valid and still prints, so this is not
+		// a failure, but it is a difference between what was requested and what
+		// exists, and the only way anybody finds out is that it is written down.
+		//
+		// The test for "was asked" is widgetBase, not asked: partyWidget has
+		// already replaced "no size" with the default, so after it the two are
+		// indistinguishable — and a signature anchored on a field is drawn at
+		// that field's rectangle, which is not a resize either. Only a size the
+		// drafter actually named makes this worth reporting.
+		if (widgetBase.W > 0 && widgetBase.W != signedOut.Widget.W) ||
+			(widgetBase.H > 0 && widgetBase.H != signedOut.Widget.H) {
+			d.logf("batch signature resized to fit page",
+				"envelope", item.EnvelopeID, "party", p.ID,
+				"requested", fmt.Sprintf("%gx%g", widgetBase.W, widgetBase.H),
+				"drawn", fmt.Sprintf("%gx%g", signedOut.Widget.W, signedOut.Widget.H))
+		}
+
 		sha, err := d.Store.PutPDF(signedOut.Data)
 		if err != nil {
 			out.Err = err
@@ -602,6 +621,8 @@ func widgetOf(env *signstore.Envelope) signpdf.Widget {
 		Page:  int(env.WidgetPage),
 		X:     env.WidgetX,
 		Y:     env.WidgetY,
+		W:     env.WidgetW,
+		H:     env.WidgetH,
 	}
 }
 
