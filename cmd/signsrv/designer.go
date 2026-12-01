@@ -85,6 +85,19 @@ func (s *server) designerUpload(w http.ResponseWriter, r *http.Request) {
 		s.logJSON(slog.LevelWarn, "designer upload refused", "actor", actor(r), "bytes", len(data))
 		return
 	}
+	// A bond lodgement prints the same boxes once per lodgement and names both
+	// sets the same, so typing in page 1's "name" fills page 2's. That is the PDF
+	// spec working, not a defect, but it makes the form unusable for its own
+	// purpose and gives the operator no way to see or break the sharing. The split
+	// happens here, before anything is stored, so every later call — the overlay,
+	// the layout save, the preview, the dispatch — works on a document whose boxes
+	// are already one field apiece.
+	data, renames, err := pdf.SplitSharedBytes(data)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "document", "the form could not be prepared", "")
+		s.logJSON(slog.LevelWarn, "designer split failed", "actor", actor(r), "bytes", len(data))
+		return
+	}
 	sha, err := s.store.PutPDF(data)
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, "storage", "the document could not be stored", "")
@@ -106,7 +119,7 @@ func (s *server) designerUpload(w http.ResponseWriter, r *http.Request) {
 
 	s.logJSON(slog.LevelInfo, "designer upload", "actor", actor(r),
 		"sha", sha, "pages", pages, "drawn", len(layout), "fields", len(fields),
-		"request", requestID(r.Context()))
+		"split", len(renames), "request", requestID(r.Context()))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sha":      sha,
@@ -114,6 +127,7 @@ func (s *server) designerUpload(w http.ResponseWriter, r *http.Request) {
 		"bytes":    len(data),
 		"layouts":  layout,
 		"fields":   fields,
+		"split":    renames,
 		"filename": r.FormValue("filename"),
 		"request":  requestID(r.Context()),
 	})

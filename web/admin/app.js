@@ -2516,7 +2516,21 @@ async function designerUpload(bytes, name) {
     show("The upload did not answer with JSON.", "bad");
     return;
   }
-  designerDoc = { sha: body.sha, name: name, bytes: bytes };
+  // What the stage renders is the SERVER's bytes, not the file that was picked.
+  //
+  // Upload can change the document — the split of a name used on two pages is
+  // the case that proved it — and the stored bytes are then the only truth.
+  // Rendering the upload's own bytes instead shows the old form: the overlay
+  // comes from the split schema, so the two boxes look separate and typed
+  // separately, while the pdf.js page underneath still has them as one field
+  // and typing in either fills both. A failure to read them back is not worth
+  // arguing about; the upload's bytes are the closest thing to hand.
+  let stored = bytes;
+  const got = await designerBytes("/designer/" + body.sha + "/document");
+  if (got) {
+    try { stored = new Uint8Array(await got.arrayBuffer()); } catch (err) { /* keep the upload's */ }
+  }
+  designerDoc = { sha: body.sha, name: name, bytes: stored };
   // "layouts", not "boxes": the answer names the saved drawing under the key the
   // store and the PUT use, and reading "boxes" here would find nothing and open
   // a document whose boxes were silently dropped.
@@ -2524,9 +2538,22 @@ async function designerUpload(bytes, name) {
   designerSel = -1;
   // An upload that finds a drawing does not replace it. Saying so is the
   // difference between "my boxes came back" and "the upload ate my work".
-  show(designerBoxes.length
+  const drawn = designerBoxes.length
     ? "Opened " + body.pages + " page(s); the saved drawing of " + designerBoxes.length + " box(es) was restored."
-    : "Opened " + body.pages + " page(s). Nothing drawn on this document yet.", "ok");
+    : "Opened " + body.pages + " page(s). Nothing drawn on this document yet.";
+  // The operator has to be TOLD the split happened. Without this, a bond form
+  // arrives, "name" becomes "name" and "name p2", and the operator sees two
+  // controls with names they did not write, with no way to know which one is
+  // the box on page 2 or why the file they uploaded is not quite what it was.
+  const split = (body.split || []);
+  if (split.length) {
+    const first = split[0];
+    show(drawn + " This form reuses a field name on more than one page — typing in one box " +
+      "filled the other. " + split.length + " box(es) were given their own field, named after " +
+      "the page they are on (for example " + first.from + " \u2192 " + first.to + ").", "ok");
+  } else {
+    show(drawn, "ok");
+  }
   renderDesignerStage();
 }
 

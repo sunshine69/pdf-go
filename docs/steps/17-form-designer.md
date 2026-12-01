@@ -362,7 +362,7 @@ and `application/problem+json`, `docs/00-overview.md` §7):
 
 | Method and path | Job | Scope |
 |---|---|---|
-| `POST /api/v1/designer/upload` | PDF in, `{sha, pages, size, layouts}` out. Rejects encrypted with 400 `encrypted`. | `envelope:read` |
+| `POST /api/v1/designer/upload` | PDF in, `{sha, pages, bytes, layouts, fields, split}` out. Rejects encrypted with 400 `encrypted`. `fields` is the document's own AcroForm so the overlay can draw what is already there; `split` names the fields that were shared across pages and had to be separated (§8a). | `envelope:read` |
 | `GET /api/v1/designer/{sha}/document` | the PDF the page and the thumbnails are drawn from, cached 1 h with an `ETag` — the revalidation contract `forms/preview` already proves. pdf.js draws every page and every thumbnail from this one response, so there is no per-page route. | `envelope:read` |
 | `PUT /api/v1/designer/{sha}/layout` | save the whole set of drawn boxes (not a patch — the set) | `envelope:write` |
 | `GET /api/v1/designer/{sha}/layout` | read them back, so a reload keeps the drawing | `envelope:read` |
@@ -433,6 +433,48 @@ stay as they are:
 - The box on screen is the box in storage — same rect, converted by §7.
 - Save writes the layout. Send dispatches.
 
+### 8a. One name on two pages, and what upload does about it
+
+Found on the real form, not designed for: **Form-2 Bond lodgement** carries two
+lodgements in one PDF. Each page has its own "Rental bond number", "Address of
+rental property1", "Postcode1" — and both copies carry the *same* name. That is
+the spec working: a field may carry more than one widget annotation, and they all
+show and set the one value. A reader that follows it faithfully reproduces the
+consequence in the
+browser: type into page 1's box and page 2 fills in too, because they are two
+views of one thing. The operator cannot see the sharing, cannot break it, and
+cannot use the form for the thing it was printed to do.
+
+`pdf.SplitSharedBytes` breaks it at upload, before the bytes are stored, so every
+later call — overlay, layout save, preview, dispatch — works on a document whose
+boxes are one field apiece. The widgets under a field are grouped by page; the
+first page reached keeps the field and its name; each later page gets a copy
+whose partial name carries its page number, so `Rental bond number p2` is the box
+on page 2 — a fact the operator can check against the paper. Radio groups split
+whole, or page 2's options would still belong to page 1's group and share its
+value.
+
+Two things are left alone deliberately, and both are tested:
+
+- a name used twice on the **same** page is one field shown twice (a total
+  repeated at the foot of a page) and is meant to match;
+- a widget on no page the reader can identify stays where it was, because
+  inventing a page number would invent a name no fill can send.
+
+Six of the bond form's ninety-six fields needed this; the rest already had
+page-distinct names. That is why `split` is a list of renames in the response and
+a sentence in the status line, rather than the naming being touched across the
+board — an operator who uploaded a form they already understood must not find
+every field quietly renamed.
+
+**The sha consequence, stated rather than discovered.** The rewrite changes the
+bytes, and the sha keys the saved drawing. A document that had shared names *and*
+a drawing saved against its old sha opens as a fresh drawing. That is the honest
+answer, not a regression to paper over: serving the original bytes is what made
+the boxes share a value, and §10's rule is that a layout claiming a sha its file
+does not have is worse than no layout. `TestDesignerASplitUploadIsADifferentDocument`
+holds both halves — the new upload starts empty, and the old drawing is still
+readable under the sha it was given.
 ## 9. Build order
 
 Each step ends with something I can show you in the browser, because the last

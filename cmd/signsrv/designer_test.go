@@ -10,6 +10,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/benoitkugler/pdf/model"
+
+	"github.com/sunshine69/pdf-go/internal/formsrv"
 )
 
 // The designer endpoints: the contract the browser binds to.
@@ -639,5 +643,182 @@ func TestDesignerDispatchRefusesAnEmptyDrawing(t *testing.T) {
 	}
 	if n := countRows(t, store, "envelopes"); n != 0 {
 		t.Errorf("an undrawn dispatch created %d envelopes", n)
+	}
+}
+
+// 2. A form that reuses one name on two pages is stored with its boxes split.
+//
+// Form-2 Bond lodgement is the document that asked for this: two lodgements in
+// one PDF, each with its own "name" box, both boxes named "name" — which is the
+// spec working (one field, two widgets, one value) and makes the form useless for
+// its own purpose. Uploading it now answers with the renames it made, and stores
+// a document whose controls are one field apiece.
+func TestDesignerUploadSplitsSharedFieldNames(t *testing.T) {
+	ts, _ := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+
+	code, up := designerUploadPDF(t, ts, token, sharedNameForm(t))
+	if code != http.StatusOK {
+		t.Fatalf("upload: %d %v", code, up)
+	}
+	renames, ok := up["split"].([]any)
+	if !ok {
+		t.Fatalf("split is %T, want a list: %v", up["split"], up)
+	}
+	if len(renames) != 1 {
+		t.Fatalf("one shared name on page 2 expected one rename, got %v", renames)
+	}
+	r0, _ := renames[0].(map[string]any)
+	if r0["from"] != "name" || r0["page"] != float64(2) {
+		t.Errorf("rename is %v, want from \"name\" on page 2", r0)
+	}
+	to, _ := r0["to"].(string)
+	if to == "" || to == "name" {
+		t.Errorf("page 2's copy should have a name of its own, got %q", to)
+	}
+
+	// The field list the overlay is built from must carry both names, or the
+	// operator sees one control and the fill has two.
+	names := map[string]bool{}
+	for _, f := range up["fields"].([]any) {
+		m, _ := f.(map[string]any)
+		n, _ := m["name"].(string)
+		names[n] = true
+	}
+	if !names["name"] || !names[to] {
+		t.Errorf("the overlay should be told both %q and %q, got %v", "name", to, names)
+	}
+}
+
+// The split has to be in the STORED bytes, not just in the answer. If it were
+// only reported, the overlay (drawn from the stored document) would show one
+// field, the dispatch (which fills the stored document) would fill both boxes
+// with one value, and the operator would see the bug they reported.
+func TestDesignerStoredDocumentIsTheSplitOne(t *testing.T) {
+	ts, _ := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+
+	code, up := designerUploadPDF(t, ts, token, sharedNameForm(t))
+	if code != http.StatusOK {
+		t.Fatalf("upload: %d %v", code, up)
+	}
+	sha, _ := up["sha"].(string)
+
+	res, raw := designerGet(t, ts, token, "/api/v1/designer/"+sha+"/document")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("document read: %d %s", res.StatusCode, raw)
+	}
+	ex, err := formsrv.Extract(raw)
+	if err != nil {
+		t.Fatalf("the stored document does not extract: %v", err)
+	}
+	counts := map[string]int{}
+	for _, f := range ex.Fields {
+		counts[f.Name]++
+	}
+	if len(counts) != 2 {
+		t.Fatalf("the stored document should hold two separate fields, got %v", counts)
+	}
+	for name, n := range counts {
+		if n != 1 {
+			t.Errorf("%q is still carried by %d widgets", name, n)
+		}
+	}
+}
+
+// sharedNameForm is the two-lodgement shape: two pages, one field named "name"
+// with a widget on each.
+func sharedNameForm(t *testing.T) []byte {
+	t.Helper()
+	box := model.Rectangle{Llx: 0, Lly: 0, Urx: 595, Ury: 842}
+	doc := &model.Document{}
+	for i := 0; i < 2; i++ {
+		doc.Catalog.Pages.Kids = append(doc.Catalog.Pages.Kids,
+			&model.PageObject{MediaBox: &box,
+				Resources: &model.ResourcesDict{
+					Font: map[model.Name]*model.FontDict{},
+				}})
+	}
+	flat := doc.Catalog.Pages.Flatten()
+
+	field := &model.FormFieldDict{
+		FormFieldInheritable: model.FormFieldInheritable{
+			FT: model.FormFieldText{},
+			DA: "/Helv 10 Tf 0 g",
+		},
+	}
+	field.T = "name"
+	for i := range flat {
+		w := &model.AnnotationDict{
+			Subtype: model.AnnotationWidget{},
+			BaseAnnotation: model.BaseAnnotation{
+				Rect: model.Rectangle{Llx: 60, Lly: model.Fl(700 - float64(i*40)),
+					Urx: 260, Ury: model.Fl(720 - float64(i*40))},
+			},
+		}
+		field.Widgets = append(field.Widgets, model.FormFieldWidget{AnnotationDict: w})
+		flat[i].Annots = append(flat[i].Annots, w)
+	}
+	doc.Catalog.AcroForm.Fields = append(doc.Catalog.AcroForm.Fields, field)
+	doc.Catalog.AcroForm.DA = "/Helv 10 Tf 0 g"
+
+	var buf bytes.Buffer
+	if err := doc.Write(&buf, nil); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// 3. The split changes the stored bytes, so it changes the sha — and the sha is
+// what a saved drawing is keyed by. Worth pinning rather than leaving to be
+// discovered: an operator who drew boxes on a bond form under the old build and
+// re-uploads the same file now gets a document that is genuinely different, and
+// the honest behaviour is a fresh drawing, not last week's boxes silently applied
+// to a document whose field names have changed under them.
+func TestDesignerASplitUploadIsADifferentDocument(t *testing.T) {
+	ts, store := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+	raw := sharedNameForm(t)
+
+	// The "old build": the bytes as uploaded, stored without being split, with a
+	// drawing saved against them.
+	sha1, err := store.PutPDF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := designerPut(t, ts, token, sha1,
+		`{"boxes":[{"name":"Agent","page":1,"kind":"text","x":60,"y":600,"w":200,"h":24}]}`); code != http.StatusOK {
+		t.Fatalf("put layout: %d %v", code, body)
+	}
+
+	_, up2 := designerUploadPDF(t, ts, token, raw)
+	sha2, _ := up2["sha"].(string)
+	if sha1 == sha2 {
+		t.Fatal("the split upload should be a different document than the unsplit one")
+	}
+
+	res, raw2 := designerGet(t, ts, token, "/api/v1/designer/"+sha2+"/layout")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("layout read: %d %s", res.StatusCode, raw2)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(raw2, &back); err != nil {
+		t.Fatal(err)
+	}
+	if boxes, _ := back["boxes"].([]any); len(boxes) != 0 {
+		t.Fatalf("a drawing saved against the unsplit bytes must not be served for the split ones: %v", back["boxes"])
+	}
+
+	// And the old drawing is not destroyed: the document it was drawn on is still
+	// there, under the sha it was given.
+	res, raw1 := designerGet(t, ts, token, "/api/v1/designer/"+sha1+"/layout")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("old layout read: %d %s", res.StatusCode, raw1)
+	}
+	if err := json.Unmarshal(raw1, &back); err != nil {
+		t.Fatal(err)
+	}
+	if boxes, _ := back["boxes"].([]any); len(boxes) != 1 {
+		t.Errorf("the earlier drawing should still be readable: %v", back["boxes"])
 	}
 }

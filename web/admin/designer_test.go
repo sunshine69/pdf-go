@@ -850,3 +850,30 @@ func TestDesignerCSSHasTheLayers(t *testing.T) {
 		}
 	}
 }
+
+// The stage renders the SERVER's bytes, not the file that was picked.
+//
+// The bug this pins: upload can rewrite the document — the split of a name used
+// on two pages is the case that shipped — and the designer used to hand the
+// picked bytes to pdf.js while the overlay's names came from the server's split
+// schema. The operator then saw two separately named controls, typed into one,
+// and watched page 2 fill with the same text: the widgets underneath were still
+// two annotations of one field. Reading the stored document back is the only way
+// the paper and the names agree.
+func TestDesignerRendersTheStoredBytesNotTheUpload(t *testing.T) {
+	b := string(mustRead(t, "app.js"))
+	up := pullFunction(t, b, "designerUpload")
+	if !strings.Contains(up, `designerBytes("/designer/" + body.sha + "/document")`) {
+		t.Error("designerUpload does not read the stored document back — the stage renders the upload's own bytes")
+	}
+	if strings.Contains(up, "designerDoc = { sha: body.sha, name: name, bytes: bytes }") {
+		t.Error("designerUpload still hands the picked bytes to the stage")
+	}
+	// The stage must draw from designerDoc.bytes, so where those bytes come from
+	// is the whole of the fix; a render that read some other buffer would make
+	// the fetch above pointless.
+	draw := pullFunction(t, b, "drawDesignerPages")
+	if !strings.Contains(draw, "designerDoc.bytes") {
+		t.Error("drawDesignerPages does not render designerDoc.bytes")
+	}
+}
