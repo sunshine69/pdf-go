@@ -282,8 +282,37 @@ func textMaxLen(ft model.FormField) int {
 	return 0
 }
 
+// appearanceKeys returns the on-marks a check box or radio group defines.
+//
+// It walks the whole field subtree, not just the node it is given. A radio group
+// keeps its widgets as children, and each child carries one mark's appearance
+// stream while the group itself carries the first — so reading only the group
+// reports ["Choice1","Off"] for a group of four and calls Choice2, Choice3 and
+// Choice4 unknown marks, which is a false alarm on a value the document accepts.
+//
+// A widget with no /AP of its own is skipped rather than counted as an absence:
+// the spec lets it inherit the parent's, and this codebase's own fill path
+// depends on that (it bakes a new appearance stream onto the target widget), so
+// an extraction that refused to look would report fewer marks than a fill
+// accepts.
 func appearanceKeys(f *model.FormFieldDict) []string {
 	uniq := map[string]bool{}
+	walkAppearanceKeys(f, uniq)
+	if len(uniq) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(uniq))
+	for k := range uniq {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func walkAppearanceKeys(f *model.FormFieldDict, uniq map[string]bool) {
+	if f == nil {
+		return
+	}
 	for _, w := range f.Widgets {
 		if w.AnnotationDict == nil || w.AP == nil {
 			continue
@@ -295,15 +324,9 @@ func appearanceKeys(f *model.FormFieldDict) []string {
 			uniq[string(k)] = true
 		}
 	}
-	if len(uniq) == 0 {
-		return nil
+	for _, k := range f.Kids {
+		walkAppearanceKeys(k, uniq)
 	}
-	out := make([]string, 0, len(uniq))
-	for k := range uniq {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func f64(v model.Fl) float64 { return float64(v) }

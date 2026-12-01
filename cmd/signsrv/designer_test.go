@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -99,6 +100,99 @@ func designerPost(t *testing.T, ts *httptest.Server, token, path string, body io
 }
 
 // 1. Upload answers the sha, the page count, and whatever was drawn before.
+// The designer's other half: a document that arrives WITH an AcroForm.
+//
+// The upload used to answer only with what the operator had drawn, so a template
+// that shipped its own fields opened as blank paper and every field had to be
+// drawn again by hand. The extracted fields are now part of the same answer, on
+// both the upload and the resume, because a resume that showed the saved boxes
+// but not the file's own controls would show the operator half the truth.
+func TestDesignerUploadAnswersWithTheDocumentsOwnFields(t *testing.T) {
+	ts, _ := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+
+	code, body := designerUploadPDF(t, ts, token, testTemplate(t))
+	if code != http.StatusOK {
+		t.Fatalf("upload: %d %v", code, body)
+	}
+	sha, _ := body["sha"].(string)
+
+	fields, ok := body["fields"].([]any)
+	if !ok {
+		t.Fatalf("fields is %T, want a list: %v", body["fields"], body)
+	}
+	if len(fields) == 0 {
+		t.Fatalf("sample2.pdf has an AcroForm and the upload reported %d fields", len(fields))
+	}
+	first, _ := fields[0].(map[string]any)
+	for _, key := range []string{"name", "type", "page", "hasWidget"} {
+		if _, ok := first[key]; !ok {
+			t.Errorf("the field list is missing %q, which is what the overlay positions and labels the control with: %v", key, first)
+		}
+	}
+
+	// The resume has to carry the same list. A reload that redrew the saved boxes
+	// and left the file's own fields off the page would be worse than never
+	// having overlaid them: the operator would type into nothing.
+	if code, body := designerPut(t, ts, token, sha,
+		`{"boxes":[{"name":"Extra signature","page":1,"kind":"text","x":60,"y":700,"w":200,"h":24}]}`); code != http.StatusOK {
+		t.Fatalf("put layout: %d %v", code, body)
+	}
+	res, raw := designerGet(t, ts, token, "/api/v1/designer/"+sha+"/layout")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("layout read: %d %s", res.StatusCode, raw)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if boxes, _ := back["boxes"].([]any); len(boxes) != 1 {
+		t.Errorf("resume reports %d boxes, want 1", len(boxes))
+	}
+	resumed, ok := back["fields"].([]any)
+	if !ok || len(resumed) != len(fields) {
+		t.Errorf("resume reports %v fields, want the same %d the upload reported", back["fields"], len(fields))
+	}
+}
+
+// A document that ships its own fields is dispatchable from the designer with
+// nothing drawn, when the operator typed into the controls the file already has.
+// That is the case the old "nothing is drawn" refusal would have blocked, and the
+// reason the refusal had to become "nothing is drawn AND nothing is typed".
+func TestDesignerDispatchesADocumentsOwnFieldsWithNothingDrawn(t *testing.T) {
+	ts, store := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+	_, up := designerUploadPDF(t, ts, token, testTemplate(t))
+	sha, _ := up["sha"].(string)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	for k, v := range map[string]string{
+		"spec":    `{"fill":{"values":{"Text1":"Ann Example"}},"subject":"s","message":"m"}`,
+		"parties": `[{"email":"ann@example.com","name":"Ann","order":1}]`,
+		"title":   "Typed on the page",
+	} {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := designerPost(t, ts, token, "/api/v1/designer/"+sha+"/dispatch", &body, w.FormDataContentType())
+	if code != http.StatusCreated {
+		t.Fatalf("dispatch with values and no boxes: %d %v, want 201", code, out)
+	}
+	if n := countRows(t, store, "envelopes"); n != 1 {
+		t.Errorf("dispatch created %d envelopes, want 1", n)
+	}
+	fill, _ := out["fill"].(map[string]any)
+	applied, _ := fill["applied"].([]any)
+	if len(applied) == 0 {
+		t.Errorf("the envelope reports nothing applied: %v", fill)
+	}
+}
 func TestDesignerUploadAnswersWithTheDrawing(t *testing.T) {
 	ts, _ := envelopeServer(t, testConfig(t))
 	token := accessOf(t, ts)
@@ -321,8 +415,12 @@ func TestDesignerFieldedProducesAForm(t *testing.T) {
 		t.Errorf("drawing nothing produced a different document: %s vs %s", fs, sha)
 	}
 
+	// The value is what the operator typed into the box. It is carried in the
+	// layout as default_value and written as the field's /V, so a box saved with
+	// its text is a field that arrives filled.
 	if code, body := designerPut(t, ts, token, sha,
-		`{"boxes":[{"name":"Drawn date line","page":1,"kind":"text","x":72,"y":700,"w":220,"h":22}]}`); code != http.StatusOK {
+		`{"boxes":[{"name":"Drawn date line","page":1,"kind":"text","x":72,"y":700,"w":220,"h":22,`+
+			`"default_value":"14 March 2026"}]}`); code != http.StatusOK {
 		t.Fatalf("put: %d %v", code, body)
 	}
 	code, body := designerPost(t, ts, token, "/api/v1/designer/"+sha+"/fielded", nil, "")
@@ -345,16 +443,22 @@ func TestDesignerFieldedProducesAForm(t *testing.T) {
 	if code2 != http.StatusOK {
 		t.Fatalf("extract fielded: %d %v", code2, ex)
 	}
-	names := map[string]bool{}
+	names := map[string]string{}
 	if list, ok := ex["fields"].([]any); ok {
 		for _, f := range list {
 			if m, ok := f.(map[string]any); ok {
-				names[fmt.Sprint(m["name"])] = true
+				names[fmt.Sprint(m["name"])] = fmt.Sprint(m["value"])
 			}
 		}
 	}
-	if !names["Drawn date line"] {
+	drawn, seen := names["Drawn date line"]
+	if !seen {
 		t.Errorf("extract of the fielded document does not list the drawn field; it sees %d fields", len(names))
+	} else if drawn != "14 March 2026" {
+		// The bug this pins: the box was drawn, named, saved and fielded, and the
+		// text the operator typed was nowhere in the result, because the client
+		// sent default_value:"" and nothing else ever filled it.
+		t.Errorf("the drawn field holds %q, want the value the operator typed", drawn)
 	}
 	// And it kept the ones the file shipped with.
 	if len(names) <= 1 {
@@ -390,5 +494,150 @@ func TestDesignerEndpointsRequireAuth(t *testing.T) {
 	if code, _ := designerPut(t, ts, "", sha, `{"boxes":[]}`); code != http.StatusUnauthorized &&
 		code != http.StatusForbidden {
 		t.Errorf("anonymous PUT layout: %d, want 401/403", code)
+	}
+}
+
+// 6. The designer's own dispatch, end to end. This is the endpoint the browser's
+// "Send for signature" button calls, and it is the only place where a drawing
+// becomes an envelope. Nothing else in the suite touches it, which is how the
+// first version shipped an endpoint that could not answer 201: the shared
+// decoder demands a fill, and a form drawn from nothing has no values to fill.
+func TestDesignerDispatchCreatesAnEnvelopeOfTheDrawnForm(t *testing.T) {
+	ts, store := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+	tpl := testTemplate(t)
+	_, up := designerUploadPDF(t, ts, token, tpl)
+	sha, _ := up["sha"].(string)
+
+	boxes := `[{"name":"Vendor signature","page":1,"kind":"text","x":60,"y":640,"w":180,"h":48},` +
+		`{"name":"Vendor name","page":1,"kind":"text","x":60,"y":590,"w":200,"h":22}]`
+	if code, body := designerPut(t, ts, token, sha, `{"boxes":`+boxes+`}`); code != http.StatusOK {
+		t.Fatalf("put layout: %d %v", code, body)
+	}
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	// No template part: the document is the one in the path. newMultipart would
+	// add one, so the writer is driven by hand here.
+	for k, v := range map[string]string{
+		"spec":    `{"subject":"Please sign","message":"The form is ready."}`,
+		"parties": `[{"email":"ann@example.com","name":"Ann","order":1},{"email":"ben@example.com","name":"Ben","order":2}]`,
+		"title":   "Drawn NDA",
+	} {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := designerPost(t, ts, token, "/api/v1/designer/"+sha+"/dispatch",
+		&body, w.FormDataContentType())
+	if code != http.StatusCreated {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+
+	env, _ := out["envelope"].(map[string]any)
+	id, _ := env["id"].(string)
+	if id == "" {
+		t.Fatalf("dispatch returned no envelope id: %v", out)
+	}
+	if n := countRows(t, store, "envelopes"); n != 1 {
+		t.Errorf("dispatch created %d envelopes, want 1", n)
+	}
+
+	links, _ := out["links"].([]any)
+	if len(links) != 2 {
+		t.Fatalf("dispatch returned %d links, want 2", len(links))
+	}
+	for _, l := range links {
+		m, _ := l.(map[string]any)
+		if tok, _ := m["token"].(string); len(tok) < 20 {
+			t.Errorf("link has no usable token: %v", m["token"])
+		}
+		if u, _ := m["url"].(string); !strings.Contains(u, "/s/") {
+			t.Errorf("link url %q does not point at a signing page", u)
+		}
+	}
+
+	// The load-bearing assertion: what the parties are asked to sign is the
+	// document with the drawn fields, not the flat upload. Extracting the
+	// envelope's template must show the box the operator drew.
+	res, raw := designerGet(t, ts, token, "/api/v1/envelopes/"+id+"/document")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("fetch envelope document: %d", res.StatusCode)
+	}
+	code2, ex := uploadForm(t, ts, token, raw, nil)
+	if code2 != http.StatusOK {
+		t.Fatalf("extract envelope document: %d %v", code2, ex)
+	}
+	names := map[string]bool{}
+	if list, ok := ex["fields"].([]any); ok {
+		for _, f := range list {
+			if m, ok := f.(map[string]any); ok {
+				names[fmt.Sprint(m["name"])] = true
+			}
+		}
+	}
+	for _, want := range []string{"Vendor signature", "Vendor name"} {
+		if !names[want] {
+			t.Errorf("the envelope's document does not carry the drawn field %q; it has %v", want, names)
+		}
+	}
+
+	// And a template part in this request is refused rather than ignored: a 201
+	// over two documents is how a party signs the wrong one.
+	var dup bytes.Buffer
+	w2 := newMultipart(t, &dup, tpl, map[string]string{
+		"spec":    `{"subject":"s","message":"m"}`,
+		"parties": `[{"email":"ann@example.com","name":"Ann","order":1}]`,
+		"title":   "Duplicate",
+	})
+	code3, out3 := designerPost(t, ts, token, "/api/v1/designer/"+sha+"/dispatch", &dup, w2.FormDataContentType())
+	if code3 != http.StatusBadRequest {
+		t.Errorf("dispatch with a template part: %d %v, want 400", code3, out3)
+	}
+	if n := countRows(t, store, "envelopes"); n != 1 {
+		t.Errorf("the refused dispatch still wrote envelopes: %d", n)
+	}
+}
+
+// A dispatch with a document but no drawing is refused here, not one step later
+// by create — and not merely for a nicer message. The template this test uploads
+// already carries its own AcroForm, so with the guard removed the request is
+// accepted (verified by deleting the guard: 201, and an envelope whose document
+// is the untouched upload). The parties would be sent the file's original fields
+// while the audit recorded a designer dispatch that placed none of them.
+func TestDesignerDispatchRefusesAnEmptyDrawing(t *testing.T) {
+	ts, store := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+	_, up := designerUploadPDF(t, ts, token, testTemplate(t))
+	sha, _ := up["sha"].(string)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	for k, v := range map[string]string{
+		"spec":    `{"subject":"s","message":"m"}`,
+		"parties": `[{"email":"ann@example.com","name":"Ann","order":1}]`,
+		"title":   "Nothing drawn",
+	} {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := designerPost(t, ts, token, "/api/v1/designer/"+sha+"/dispatch", &body, w.FormDataContentType())
+	if code != http.StatusBadRequest {
+		t.Fatalf("dispatch with no boxes: %d %v, want 400", code, out)
+	}
+	if err, _ := out["error"].(map[string]any); err == nil || err["code"] != "invalid_boxes" {
+		t.Errorf("empty drawing names the wrong field: %v", out)
+	}
+	if n := countRows(t, store, "envelopes"); n != 0 {
+		t.Errorf("an undrawn dispatch created %d envelopes", n)
 	}
 }

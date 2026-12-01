@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sunshine69/pdf-go/internal/formsrv"
 	"github.com/sunshine69/pdf-go/internal/pdf"
 	"github.com/sunshine69/pdf-go/internal/signstore"
 )
@@ -48,6 +49,23 @@ func drawnFields(layout []signstore.Layout) []pdf.DrawnField {
 	return out
 }
 
+// designerExistingFields lists the fields a document already has, in the shape
+// the overlay draws them in.
+//
+// A parse failure is not an error and returns no fields. The upload has already
+// proved these bytes are a PDF whose pages can be counted; a form this reader
+// cannot parse is a document with nothing to overlay, and refusing the upload
+// over it would deny the designer to every badly-authored AcroForm in the wild.
+// The caller logs the count, so a form that silently overlaid nothing is still
+// visible in the log.
+func designerExistingFields(data []byte) []formsrv.Field {
+	ex, err := formsrv.Extract(data)
+	if err != nil {
+		return []formsrv.Field{}
+	}
+	return ex.Fields
+}
+
 // designerUpload stores the uploaded PDF and answers what it is.
 //
 // The response is the client's whole starting position: the sha every later call
@@ -56,6 +74,7 @@ func drawnFields(layout []signstore.Layout) []pdf.DrawnField {
 // instead of starting a new one, which is the difference between a designer and
 // a canvas.
 func (s *server) designerUpload(w http.ResponseWriter, r *http.Request) {
+
 	data, ok := s.templatePart(w, r)
 	if !ok {
 		return
@@ -76,15 +95,25 @@ func (s *server) designerUpload(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "storage", "the layout could not be read", "")
 		return
 	}
+	// The document's own fields ride along with the saved drawing. The designer
+	// has always assumed the upload was fieldless — that is what it is for — and
+	// a fieldless scan still gets an empty list here. But most of what operators
+	// actually open does have an AcroForm, sometimes a partial one, and an
+	// overlay is the only way they can see what is already there: otherwise the
+	// paper looks blank, they draw over an existing name, and the save is
+	// refused by a rule about duplicates they cannot see the reason for.
+	fields := designerExistingFields(data)
 
 	s.logJSON(slog.LevelInfo, "designer upload", "actor", actor(r),
-		"sha", sha, "pages", pages, "drawn", len(layout), "request", requestID(r.Context()))
+		"sha", sha, "pages", pages, "drawn", len(layout), "fields", len(fields),
+		"request", requestID(r.Context()))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sha":      sha,
 		"pages":    pages,
 		"bytes":    len(data),
 		"layouts":  layout,
+		"fields":   fields,
 		"filename": r.FormValue("filename"),
 		"request":  requestID(r.Context()),
 	})
@@ -185,7 +214,18 @@ func (s *server) designerLayoutRead(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "storage", "the layout could not be read", "")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sha": sha, "boxes": layout})
+	// The overlay is the same on resume as on upload. The client asks for the
+	// document bytes separately, so the fields have to come from the stored copy
+	// here — a resume that drew the saved boxes but not the file's own fields
+	// would show the operator half the truth, which is worse than showing none.
+	data, err := s.store.GetPDF(sha)
+	if err != nil {
+		writeProblem(w, http.StatusNotFound, "document", "no document with that sha", "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sha": sha, "boxes": layout, "fields": designerExistingFields(data),
+	})
 }
 
 // designerFielded writes the drawn boxes into the PDF as real form fields and
@@ -275,11 +315,11 @@ func (s *server) designerSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	body, ok := s.decodeCreate(w, r)
+	body, ok := s.decodeCreate(w, r, fillOptional)
 	if !ok {
 		return
 	}
-	fielded, _, err := s.fieldedBytes(r)
+	fielded, n, err := s.fieldedBytes(r)
 	if err != nil {
 		if errors.Is(err, errNoDesignerDoc) {
 			writeProblem(w, http.StatusNotFound, "document", "no document with that sha", "")
@@ -289,6 +329,28 @@ func (s *server) designerSend(w http.ResponseWriter, r *http.Request) {
 			"re-upload the document and check the page numbers")
 		return
 	}
+	if n == 0 && len(body.Fill.Values) == 0 {
+		// An empty drawing is not "a form with no fields". fieldedBytes returns
+		// the stored bytes untouched when there is nothing to add, so without
+		// this the request would dispatch the *original upload* under the
+		// operator's title with the log and the audit claiming the designer
+		// produced it. A template that arrived fieldless gets a 400 from create's
+		// "has no fillable fields" a step later, which is at least a refusal; a
+		// template that arrived with its own AcroForm would be accepted, and the
+		// parties would be sent the fields the file shipped with rather than any
+		// the operator drew.
+		//
+		// A document that ships its own fields is dispatched from the designer
+		// through the other door: nothing drawn, but values typed into the
+		// controls the file already has. That is legitimate, and it is what the
+		// len(values) half of the test above distinguishes — a send with no boxes
+		// and no values has contributed nothing, whatever the file holds.
+		writeField(w, "boxes", "nothing is drawn",
+			"save a layout with at least one box, or type into the fields the document already has")
+		return
+	}
 
+	s.logJSON(slog.LevelInfo, "designer dispatch requested", "document", r.PathValue("sha"),
+		"boxes", n, "actor", actor(r), "request", requestID(r.Context()))
 	s.createAndAnswer(w, r, actor(r), fielded, body)
 }

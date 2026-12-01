@@ -128,6 +128,10 @@ function card(title, lede) {
 }
 
 function clear() {
+  // A wide view's allowance belongs to that view. clear() runs at the start of
+  // every view, so removing it here means no view inherits the designer's width
+  // by accident.
+  document.body.classList.remove("view-wide");
   // A result dialog belongs to the view that fetched it, and it is modal: a
   // route away from that view takes it down rather than leaving a dialog
   // floating over a page that has just been replaced.
@@ -363,7 +367,9 @@ function shell(title, path) {
   // The workbench follows envelope:read, not the admin scope: a machine client
   // whose token carries envelope:read can fill a template, and one holding only
   // envelope:write would get 403 from every one of its three endpoints.
-  if (sessionHolds("envelope:read")) links.push(["/admin/forms", "Forms"]);
+  if (sessionHolds("envelope:read")) {
+    links.push(["/admin/forms", "Forms"], ["/admin/designer", "Designer"]);
+  }
   if (sessionRole !== "client") links.push(["/admin/clients", "Clients"], ["/admin/settings", "Settings"]);
   for (const [p, label] of links) {
     const a = el("a", label);
@@ -408,6 +414,10 @@ const routes = [
   // ride envelope:read, so a machine client holding that scope gets the view
   // and one holding only envelope:write does not.
   { path: "/admin/forms", view: () => showFormWorkbench(), scope: "envelope:read" },
+  // The form designer. Same scope as the workbench, for the same reason: the
+  // endpoints behind it are envelope:read for the drawing and envelope:write
+  // for dispatch, which is exactly what POST /api/v1/envelopes requires.
+  { path: "/admin/designer", view: () => showDesigner(), scope: "envelope:read" },
   { path: "/admin/clients", view: showClients, admin: true },
   { path: "/admin/settings", view: showSettings, admin: true },
 ];
@@ -2203,6 +2213,12 @@ async function drawDocument(bytes, mode) {
     if (gen !== overlaySeq) return;
     const shell = pageShell(i + 1);
     shell.pdfPage = pdfPage;
+    shell.doc = doc;
+    // One storage per page, made before the first paint and kept on the shell:
+    // the canvas renders from it and the widget layer writes to it, and it
+    // survives every re-render, so resizing the window cannot drop what the
+    // operator typed.
+    shell.fieldStorage = pageStorage();
     shell.storage = pageStorage();
     shells.push(shell);
     pages.appendChild(shell.wrap);
@@ -2284,6 +2300,1385 @@ function showDocumentMode(mode) {
   drawDocument(mode === "filled" ? filledBytes : templateBytes, mode);
   markMode(mode);
 }
+
+// ------------------------------------------------------------ form designer
+//
+// The other half of the four endpoints. A template PDF has no fields at all, so
+// nothing here reads widgets: the operator drags rectangles onto a drawing of
+// the page, the drawing is saved by the document's sha, and the server turns
+// those rectangles into real AcroForm fields when the envelope is created.
+//
+// The drawing outlives this browser. GET layout answers with it, so pasting a
+// sha after a page reload resumes the same layout — which is also why nothing
+// here is written to storage: the server already remembers, and a second copy of
+// an operator's drawing in a browser that any tab can read is a third place for
+// it to be wrong.
+
+// What the writer can turn a rectangle into. A checkbox and a signature are
+// rectangles too, and the store would happily hold them; internal/pdf/fielded.go
+// makes text fields and nothing else, so the toolbox says so rather than letting
+// an operator draw twenty boxes that come back as a validation error.
+const DESIGNER_KINDS = [
+  ["text", "Text", true],
+  ["signature", "Signature", false],
+  ["checkbox", "Checkbox", false],
+  ["date", "Date", false],
+];
+
+// The drawing is server-side; what lives here is which document the operator is
+// looking at, plus the bytes to draw it from. Losing this costs a paste of the
+// sha, not the layout.
+let designerDoc = null; // {sha, name, bytes, pages}
+let designerBoxes = []; // the layout, in the order drawn
+let designerTool = "text";
+let designerSel = -1;
+let designerPartyRows = [];
+let designerPages = []; // page shells, indexed by page-1
+let designerStage = null; // the three columns, rebuilt on each visit
+let designerIdent = null; // the "N page(s)" span, filled in once pdf.js answers
+let designerCountLine = null; // "N fields already in this document", filled as pages draw
+let designerSaveBtn = null; // the Save drawing button, offered whether or not anything changed
+let designerDirty = null; // "3 unsaved box(es)" beside it
+let designerSavedCount = -1; // how many boxes the server holds, -1 = unknown
+// The saved boxes as the server holds them, so a change of value counts as a
+// change and not only a change of count. null = nothing saved this session.
+let designerSavedFp = null;
+let designerList = null; // the box list in the right column
+let designerSeq = 0; // a view the operator navigated out of must not keep drawing
+let designerResize = null; // watches the paper column so the page can fit it
+
+function kindLabel(kind) {
+  for (const [k, label] of DESIGNER_KINDS) {
+    if (k === kind) return label;
+  }
+  return kind;
+}
+
+// clear() belongs to the router and empties the whole page. A view that redraws
+// one column of itself needs its own.
+function dzClear(node) {
+  while (node && node.firstChild) node.removeChild(node.firstChild);
+}
+
+// The same shape every other control in the console uses — .field wrapping a
+// label wrapping the control — so the text-control rules in app.css, which are
+// scoped to .field precisely because pdf.js also puts inputs on the page, reach
+// these boxes too.
+function dzField(labelText, input, hint) {
+  const row = el("div", undefined, "field");
+  const lab = el("label", labelText);
+  row.appendChild(lab);
+  if (input) lab.appendChild(input);
+  if (hint) lab.appendChild(el("span", hint, "hint"));
+  return row;
+}
+
+// Every other upload in this app reads the file twice — six bytes for the magic
+// check, then the whole thing. The designer keeps the bytes instead, so the
+// pages can be drawn again after a Save without asking the operator for a file
+// the browser may have released.
+async function dzBytes(file) {
+  try {
+    const buf = await file.arrayBuffer();
+    const head = new Uint8Array(buf.slice(0, 5));
+    const magic = "%PDF-";
+    for (let i = 0; i < 5; i++) {
+      if (head[i] !== magic.charCodeAt(i)) {
+        show(file.name + " is not a PDF.", "bad");
+        return null;
+      }
+    }
+    return new Uint8Array(buf);
+  } catch (err) {
+    show("The file could not be read: " + err.message, "bad");
+    return null;
+  }
+}
+
+async function showDesigner() {
+  designerSeq++;
+  designerStage = null;
+  designerList = null;
+  designerPages = [];
+  // The observer belongs to the column of the view being replaced. Disconnecting
+  // it here is what stops a resize from re-rendering pages into a document that
+  // is no longer on screen.
+  if (designerResize) { designerResize.disconnect(); designerResize = null; }
+  const main = shell("Form designer", "/admin/designer",
+    "Draw where each field goes on a template that has none, save the drawing, and send it.");
+  // The stage wants the window rather than the 62rem column the prose views read
+  // well at; see body.view-wide in app.css. clear() takes it back off, so no other
+  // view inherits it.
+  document.body.classList.add("view-wide");
+
+  // One document at a time, and the workbench's renderer belongs to the
+  // workbench: closeDoc releases the worker and the open document together.
+  closeDoc();
+
+  const open = card("Open a template",
+    "A template with no form fields, or one that already has them: what it has is drawn onto the page and typed into " +
+    "there, and what it lacks you draw by hand. The drawing is kept on the server under the document's sha, so a " +
+    "reload can resume it.");
+  main.appendChild(open);
+
+  const up = el("input");
+  up.type = "file";
+  up.accept = "application/pdf,.pdf";
+  up.addEventListener("change", async () => {
+    const file = up.files && up.files[0];
+    if (!file) return;
+    up.value = ""; // so choosing the same file again is still a change
+    const bytes = await dzBytes(file);
+    if (!bytes) return;
+    await designerUpload(bytes, file.name);
+  });
+  open.appendChild(dzField("Template", up));
+
+  const paste = el("input");
+  paste.placeholder = "sha256 of a document already uploaded";
+  paste.spellcheck = false;
+  const resumeBtn = button("Resume drawing", "", () => {
+    const sha = paste.value.trim().replace(/^sha256:/, "");
+    if (!/^[0-9a-fA-F]{64}$/.test(sha)) {
+      show("A sha is 64 hex digits.", "bad");
+      return;
+    }
+    designerResume(sha.toLowerCase());
+  });
+  paste.addEventListener("keydown", (ev) => { if (ev.key === "Enter") resumeBtn.click(); });
+  // Not dzField: a label may hold the control it names, and here the control is
+  // one of two things — a button beside a box is not part of the box's label, and
+  // nesting it inside one makes the whole row announce as one control.
+  const resumeRow = el("div", undefined, "field form-inline");
+  const resumeLab = el("label", "Or resume by sha");
+  resumeLab.htmlFor = "dz-resume";
+  paste.id = "dz-resume";
+  resumeRow.appendChild(resumeLab);
+  resumeRow.appendChild(paste);
+  resumeRow.appendChild(resumeBtn);
+  open.appendChild(resumeRow);
+
+  const stage = card("Draw the fields",
+    "Drag across a page to place the object the toolbox selects. Click a box to rename it or remove it.");
+  main.appendChild(stage);
+  const cols = el("div", undefined, "dz-cols");
+  stage.appendChild(cols);
+  const thumbs = el("div", undefined, "dz-thumbs");
+  const canvasCol = el("div", undefined, "dz-pages");
+  const tools = el("div", undefined, "dz-tools");
+  cols.appendChild(thumbs);
+  cols.appendChild(canvasCol);
+  cols.appendChild(tools);
+  designerStage = { card: stage, thumbs: thumbs, canvasCol: canvasCol, tools: tools };
+  canvasCol.appendChild(el("p", "Choose a template above to draw on it.", "empty"));
+
+  // Follow the width of the paper column. The column is a 1fr track, so its width
+  // changes when the window changes, and it also changes without the window
+  // moving — a wide notice appearing above the stage, or the toolbox growing a
+  // long field name, both move it. window.onresize would catch only the first.
+  //
+  // A missing observer is not fatal: it means the page is painted at the default
+  // scale, which is what it did before, and the fit routine is still called on
+  // load. It is the narrow case, not the reason for the code.
+  if (typeof ResizeObserver === "function") {
+    designerResize = new ResizeObserver(() => {
+      if (!canvasCol.isConnected) { designerResize.disconnect(); return; }
+      queueDesignerFit();
+    });
+    designerResize.observe(canvasCol);
+  }
+
+  designerDispatchCard(main);
+
+  if (designerDoc) renderDesignerStage();
+}
+
+// ---------------------------------------------------------------- the upload
+
+async function designerUpload(bytes, name) {
+  const form = new FormData();
+  form.append("template", new Blob([bytes], { type: "application/pdf" }), name);
+  let res;
+  try {
+    res = await api("/designer/upload", { method: "POST", body: form });
+  } catch (err) {
+    show("Upload failed: " + err.message, "bad");
+    return;
+  }
+  if (!res.ok) {
+    show(await problem(res), "bad");
+    return;
+  }
+  let body;
+  try {
+    body = await res.json();
+  } catch (err) {
+    show("The upload did not answer with JSON.", "bad");
+    return;
+  }
+  designerDoc = { sha: body.sha, name: name, bytes: bytes };
+  // "layouts", not "boxes": the answer names the saved drawing under the key the
+  // store and the PUT use, and reading "boxes" here would find nothing and open
+  // a document whose boxes were silently dropped.
+  designerBoxes = (body.layouts || []).slice();
+  designerSel = -1;
+  // An upload that finds a drawing does not replace it. Saying so is the
+  // difference between "my boxes came back" and "the upload ate my work".
+  show(designerBoxes.length
+    ? "Opened " + body.pages + " page(s); the saved drawing of " + designerBoxes.length + " box(es) was restored."
+    : "Opened " + body.pages + " page(s). Nothing drawn on this document yet.", "ok");
+  renderDesignerStage();
+}
+
+async function designerResume(sha) {
+  let layout;
+  try {
+    layout = await getJSON("/designer/" + sha + "/layout");
+  } catch (err) {
+    return; // getJSON already put the reason on the line
+  }
+  const res = await designerBytes("/designer/" + sha + "/document");
+  if (!res) return;
+  let bytes;
+  try {
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } catch (err) {
+    show("The document could not be read: " + err.message, "bad");
+    return;
+  }
+  // No page count in this answer, and none is wanted: the page count is a fact
+  // about the PDF, and pdf.js reports it when the pages are drawn.
+  designerDoc = { sha: sha, name: sha.slice(0, 12) + "…", bytes: bytes };
+  designerBoxes = (layout.boxes || []).slice();
+  designerSel = -1;
+  show("Drawing restored: " + designerBoxes.length + " box(es).", "ok");
+  renderDesignerStage();
+}
+
+// The document is bytes, not JSON. The token and its refresh still apply, so
+// this is api() with nothing but the reading of the answer changed.
+async function designerBytes(path) {
+  let res;
+  try {
+    res = await api(path, { method: "GET" });
+  } catch (err) {
+    show("Fetch failed: " + err.message, "bad");
+    return null;
+  }
+  if (!res.ok) {
+    show(await problem(res), "bad");
+    return null;
+  }
+  return res;
+}
+
+// ---------------------------------------------------------------- the stage
+
+function renderDesignerStage() {
+  if (!designerStage || !designerDoc) return;
+  const { card: stageCard, thumbs, canvasCol, tools } = designerStage;
+  dzClear(thumbs);
+  dzClear(canvasCol);
+  dzClear(tools);
+  designerPages = [];
+
+  // The sha is how this drawing is found again, so it is on screen and one click
+  // from the clipboard, not only in a response nobody reads. The page count is a
+  // separate node because it is a fact about the PDF, and pdf.js is the only
+  // place here that knows it — it is filled in once the pages are drawn.
+  const ident = el("p", undefined, "dz-ident");
+  ident.appendChild(document.createTextNode(designerDoc.name + " · "));
+  const count = el("span", "drawing…");
+  ident.appendChild(count);
+  ident.appendChild(document.createTextNode(" · resume by sha "));
+  ident.appendChild(copyButton(designerDoc.sha));
+  designerIdent = count;
+  stageCard.insertBefore(ident, stageCard.querySelector(".dz-cols"));
+  // The second fact about the document: whether it arrived with fields of its
+  // own. pdf.js is what finds them, so this starts empty and is filled in as the
+  // pages are drawn — see updateDesignerFieldCount.
+  designerCountLine = el("p", undefined, "dz-fieldcount");
+  stageCard.insertBefore(designerCountLine, stageCard.querySelector(".dz-cols"));
+
+  tools.appendChild(el("h3", "Toolbox"));
+  const toolBox = el("div", undefined, "dz-toolbox");
+  for (const [kind, label, ready] of DESIGNER_KINDS) {
+    const b = button(label, "dz-tool", () => {
+      designerTool = kind;
+      for (const child of toolBox.children) child.classList.remove("on");
+      b.classList.add("on");
+    });
+    if (!ready) {
+      // Present and refused, rather than absent: the shape of the next release
+      // is visible, and the reason is on the line rather than in the issue.
+      b.disabled = true;
+      b.title = "The writer makes text fields only today. A box of this kind " +
+        "would be saved and then refused.";
+    } else if (kind === designerTool) {
+      b.classList.add("on");
+    }
+    toolBox.appendChild(b);
+  }
+  tools.appendChild(toolBox);
+  tools.appendChild(el("p", "Drag across a page to place the selected object. " +
+    "A name is filled in for you; change it if the form calls it something else.", "muted small"));
+
+  // The save button is in the toolbox rather than at the foot of the page: the
+  // drawing is what is being saved, and a button under the dispatch form reads as
+  // "save the parties". It also says how many boxes are unsaved, because the
+  // server holds the last saved drawing and not the one on screen — dispatch
+  // saves first, but an operator who navigates away without either would lose the
+  // boxes, and a silent count is the only warning that fits in one line.
+  const saveRow = el("div", undefined, "dz-saverow");
+  designerSaveBtn = button("Save drawing", "primary", () => { designerSave(false); });
+  designerDirty = el("span", "", "muted small");
+  saveRow.appendChild(designerSaveBtn);
+  saveRow.appendChild(designerDirty);
+  tools.appendChild(saveRow);
+  // The second half of "did my work get written": the saved drawing is a set of
+  // rows in a table, and the only way to see the document the operator made is
+  // to run it. The server already builds these bytes for dispatch; this hands
+  // the same bytes back to the person who drew them, instead of leaving them
+  // reachable only by typing the sha into a curl.
+  tools.appendChild(button("See the fielded document", "", () => { designerPreviewFielded(); }));
+  markDesignerSaved(designerBoxes.length);
+
+  tools.appendChild(el("h3", "Boxes"));
+  const list = el("div", undefined, "dz-boxlist");
+  tools.appendChild(list);
+  designerList = list;
+  renderDesignerList();
+
+  drawDesignerPages();
+}
+
+// What the server holds is the last saved drawing, not the one on screen.
+//
+// The fingerprint covers every field the writer reads back — the name, the
+// default value, and the geometry — not just how many boxes there are. Counting
+// boxes alone made a typed value invisible: an operator who drew nothing, or who
+// filled a value into a box that was already saved, saw a disabled button and no
+// way to tell the server what they had just typed.
+function boxesFingerprint() {
+  return JSON.stringify(designerBoxes.map(b => [
+    b.name, b.default_value, b.page, b.x, b.y, b.w, b.h,
+  ]));
+}
+
+function markDesignerDirty() {
+  // The count line beside the toolbox counts boxes too, and this is the one
+  // place every box change passes through.
+  updateDesignerFieldCount();
+  if (!designerSaveBtn || !designerDirty) return;
+  // Save is always offered. The server accepts an empty layout, and a document
+  // whose fields were filled rather than drawn still has to be saveable, so
+  // "nothing changed" is the operator's call to make, not ours to guess. The
+  // button is disabled only while a save is in flight, in designerSave.
+  designerSaveBtn.disabled = false;
+  const fp = boxesFingerprint();
+  if (designerSavedFp !== null && fp === designerSavedFp) {
+    designerDirty.textContent = "";
+    return;
+  }
+  const n = designerBoxes.length;
+  const gone = designerSavedCount >= 0 && n < designerSavedCount;
+  const added = designerSavedCount >= 0 && n > designerSavedCount;
+  designerDirty.textContent = gone
+    ? (designerSavedCount - n) + " removed, not yet saved"
+    : added
+      ? (n - designerSavedCount) + " not yet saved"
+      : n
+        ? "changes to the boxes, not yet saved"
+        : "not yet saved";
+}
+// Hand the operator the document their drawing produces.
+//
+// POST /fielded answers with a sha and a byte count, not with bytes, because the
+// artefact belongs to the store and not to one request. The sha it answers with
+// is a document like any other, so GET /document on that sha returns it. Two
+// calls, and the second is the same path the dispatch mail's attachment comes
+// from — which is the point: what the operator sees here is the file the party
+// will be asked to sign.
+async function designerPreviewFielded() {
+  if (!designerDoc) {
+    show("Open a template first.", "bad");
+    return;
+  }
+  // A drawing the server has never seen cannot be fielded, and the 400 that
+  // would come back would talk about boxes the operator can see on screen.
+  if (designerSavedFp === null || boxesFingerprint() !== designerSavedFp) {
+    if (!(await designerSave(true))) return;
+  }
+  let res;
+  try {
+    res = await api("/designer/" + designerDoc.sha + "/fielded", { method: "POST" });
+  } catch (err) {
+    show("Fielding failed: " + err.message, "bad");
+    return;
+  }
+  if (!res.ok) {
+    show(await problem(res), "bad");
+    return;
+  }
+  let body;
+  try { body = await res.json(); } catch (err) { body = null; }
+  const fielded = body && body.fielded_sha;
+  if (!fielded) {
+    show("The server named no fielded document.", "bad");
+    return;
+  }
+  if (!body.fields) {
+    show("The drawing holds no fields, so the fielded document is the upload " +
+      "unchanged. Draw a box or fill a value first.", "warn");
+    return;
+  }
+  const got = await designerBytes("/designer/" + fielded + "/document");
+  if (!got) return;
+  let blob;
+  try { blob = await got.blob(); } catch (err) {
+    show("The document could not be read: " + err.message, "bad");
+    return;
+  }
+  showResultDialog("Fielded document", "/designer/" + fielded + "/document",
+    saveName("/designer/" + fielded + "/document", got, blob), blob);
+}
+
+
+function markDesignerSaved(n) {
+  designerSavedCount = n;
+  designerSavedFp = boxesFingerprint();
+  markDesignerDirty();
+}
+
+// Returns true when the server holds what is on screen. Dispatch calls this first:
+// the drawing is saved under the document's sha and read back by the server, so
+// an unsaved screen and a dispatched envelope would be two different forms, and
+// the operator would only find out from the party's side.
+async function designerSave(quiet) {
+  if (!designerDoc) return false;
+  designerSaveBtn.disabled = true;
+  const was = designerSaveBtn.textContent;
+  designerSaveBtn.textContent = "Saving…";
+  let res;
+  try {
+    res = await api("/designer/" + designerDoc.sha + "/layout", {
+      method: "PUT",
+      body: JSON.stringify({ boxes: designerBoxes }),
+    });
+  } catch (err) {
+    designerSaveBtn.textContent = was;
+    markDesignerDirty();
+    show("Save failed: " + err.message, "bad");
+    return false;
+  }
+  designerSaveBtn.textContent = was;
+  if (!res.ok) {
+    markDesignerDirty();
+    show(await problem(res), "bad");
+    return false;
+  }
+  // The server's count, not ours: it answers with how many it stored, and a
+  // disagreement between the two is worth seeing rather than hiding.
+  //
+  // The typeof test is not paranoia. This endpoint answers "boxes" with a number
+  // and GET layout answers the same key with the array of boxes, so the field
+  // that says how many were saved is only a number on this one path. Reading it
+  // unconditionally would mark an array of three as saved on a truthiness test.
+  let body = null;
+  try { body = await res.json(); } catch (err) { body = null; }
+  markDesignerSaved(body && typeof body.boxes === "number" ? body.boxes : designerBoxes.length);
+  if (!quiet) show("Drawing saved.", "ok");
+  return true;
+}
+
+function renderDesignerList() {
+  if (!designerList) return;
+  dzClear(designerList);
+  markDesignerDirty();
+  if (!designerBoxes.length) {
+    designerList.appendChild(el("p", "Nothing drawn yet.", "empty"));
+    return;
+  }
+  designerBoxes.forEach((box, i) => {
+    const row = el("div", undefined, "dz-boxrow" + (i === designerSel ? " sel" : ""));
+    row.appendChild(el("span", kindLabel(box.kind), "dz-kind"));
+
+    const name = el("input");
+    name.value = box.name;
+    name.placeholder = "field name";
+    name.spellcheck = false;
+    name.setAttribute("aria-label", "Name of box " + (i + 1));
+    name.classList.add("dz-name");
+    name.addEventListener("click", (ev) => ev.stopPropagation());
+    name.addEventListener("change", () => {
+      box.name = name.value.trim();
+      renderDesignerList();
+      renderBoxes();
+    });
+    row.appendChild(name);
+
+    // The value the field carries into the document. This is the box's own
+    // text, not a preview: the writer reads default_value back as the field's
+    // value, so whatever is typed here is what the filled PDF holds. Without a
+    // control for it, a drawn box could only ever be an empty field, and the
+    // text an operator typed onto the page went nowhere.
+    const val = el("input");
+    val.value = box.default_value || "";
+    val.placeholder = "value in the field (optional)";
+    val.spellcheck = false;
+    val.classList.add("dz-boxvalue");
+    val.setAttribute("aria-label", "Value in box " + (i + 1));
+    val.addEventListener("click", (ev) => ev.stopPropagation());
+    val.addEventListener("input", () => {
+      box.default_value = val.value;
+      // The rectangle on the page shows what the field holds, so the box and
+      // this input cannot disagree about what will be saved.
+      renderBoxes();
+      markDesignerDirty();
+    });
+    row.appendChild(val);
+
+    row.appendChild(el("span", "p" + box.page + " · " + Math.round(box.w) + "×" +
+      Math.round(box.h) + " pt", "muted small"));
+
+    const del = button("×", "dz-del", () => {
+      confirmRun("Remove this box?", () => {
+        designerBoxes.splice(i, 1);
+        designerSel = -1;
+        renderDesignerList();
+        renderBoxes();
+      })();
+    });
+    del.setAttribute("aria-label", "Remove box " + (i + 1));
+    row.appendChild(del);
+
+    row.addEventListener("click", () => {
+      designerSel = (designerSel === i) ? -1 : i;
+      renderDesignerList();
+      renderBoxes();
+    });
+    designerList.appendChild(row);
+  });
+}
+
+// ---------------------------------------------------------------- the drawing
+//
+// Pages are drawn the way the workbench draws them: the same pdf.js, the same
+// worker, the same vendored page styling. What is added is a layer of
+// rectangles over each one. Rectangles live in PDF user units with the origin at
+// the bottom left — the numbers the store holds and the writer emits — because a
+// box kept in pixels would need re-measuring every time the page is shown at a
+// different size.
+
+// The scale the page is painted at when nothing better is known: the same
+// starting point the workbench uses. A fit that cannot measure its column falls
+// back to this rather than to 1, which would render a page at 72dpi.
+const DESIGNER_SCALE = PDFJS_SCALE * PDFJS_PDF_TO_CSS;
+
+// How far the paper is allowed to stretch and shrink. The lower bound is a
+// readability floor: below it an A4 page in a very narrow column stops being
+// paper and becomes a thumbnail the operator cannot draw on, and the honest
+// answer is a page that needs horizontal scrolling, not an unreadable one. The
+// upper bound is a memory one — the canvas is width*scale by height*scale device
+// pixels, and a poster-sized canvas on a wide monitor is a tab that crashes.
+const DZ_MIN_SCALE = 0.4;
+const DZ_MAX_SCALE = 2.5;
+
+// The pdf.js scale that paints a page of `userWidth` points across `avail` CSS
+// pixels. Pure, and the reason the paper can fill its column: the number the
+// layout needs is a division, and a division that lives inside the DOM code
+// cannot be tested without a browser.
+//
+// A non-positive width answers DESIGNER_SCALE. A column that has not been laid
+// out yet measures 0, and scaling a page by Infinity paints nothing at all.
+function designerFitScale(userWidth, avail) {
+  if (!(userWidth > 0) || !(avail > 0)) return DESIGNER_SCALE;
+  const s = avail / userWidth;
+  return Math.min(DZ_MAX_SCALE, Math.max(DZ_MIN_SCALE, s));
+}
+
+async function drawDesignerPages() {
+  const gen = designerSeq;
+  if (!designerDoc || !designerStage) return;
+  let lib = null;
+  try {
+    lib = await loadPDFJS();
+  } catch (err) {
+    show("The renderer could not start: " + err.message, "bad");
+    return;
+  }
+  if (gen !== designerSeq) return;
+
+  let task = null;
+  let doc = null;
+  try {
+    task = lib.pdf.getDocument({
+      // A copy: getDocument detaches the buffer it is given, and the drawing may
+      // be re-drawn after a Save.
+      data: designerDoc.bytes.slice(),
+      // The operator's own upload. Everything pdf.js might fetch is pointed at
+      // the vendored tree beside it, and the two conveniences that would still
+      // reach out are off.
+      isEvalSupported: false,
+      disableImageResources: true,
+      cMapUrl: PDFJS_DATA_URL + "cmaps/",
+      cMapPacked: true,
+      standardFontDataUrl: PDFJS_DATA_URL + "standard_fonts/",
+      wasmUrl: PDFJS_DATA_URL + "wasm/",
+      iccUrl: PDFJS_DATA_URL + "iccs/",
+    });
+    doc = await task.promise;
+  } catch (err) {
+    if (task) { task.destroy().catch(function () { /* gone */ }); }
+    show("This document did not parse: " + err.message, "bad");
+    return;
+  }
+  if (gen !== designerSeq) {
+    if (task) { task.destroy().catch(function () { /* gone */ }); }
+    return;
+  }
+  // Set after the awaits: a module the operator navigated away from mid-parse is
+  // not the module a late callback should be using.
+  pdfjsLibs = lib;
+  pdfjsDoc = doc;
+  pdfjsTask = task;
+
+  const host = designerStage.canvasCol;
+  if (!host || !host.parentNode) return; // the view was replaced while parsing
+  dzClear(host);
+  if (designerIdent) designerIdent.textContent = doc.numPages + " page(s)";
+  const count = Math.min(doc.numPages, PDFJS_MAX_PAGES);
+  for (let i = 0; i < count; i++) {
+    const pdfPage = await doc.getPage(i + 1);
+    if (gen !== designerSeq) return;
+    const shell = pageShell(i + 1);
+    shell.pdfPage = pdfPage;
+    shell.doc = doc;
+    // One storage per page, made here rather than per paint: the canvas renders
+    // from it and the overlaid controls write to it, and it outlives every
+    // re-render, so resizing the window cannot drop what was typed.
+    if (!shell.fieldStorage) shell.fieldStorage = pageStorage();
+    // Size the page from the column it is being put in, not from a constant.
+    // The column is a 1fr track, so its width is whatever the window and the
+    // flanking columns leave; a page painted at a fixed scale in a track that
+    // is narrower overflows the track and lands on top of the toolbox.
+    // Appending the shell first is what makes the measurement real: an element
+    // that is not in the document measures 0.
+    host.appendChild(shell.wrap);
+    host.appendChild(shell.cap);
+    const base = pdfPage.getViewport({ scale: 1 });
+    const scale = designerFitScale(base.width, host.clientWidth);
+    const viewport = pdfPage.getViewport({ scale: scale });
+    // User-space size of this page. Dividing the viewport by its own scale is
+    // how pdf.js says "the page, in points", and it is the only place in this
+    // file where the page's size is written down.
+    shell.user = { w: viewport.width / viewport.scale, h: viewport.height / viewport.scale };
+    shell.scale = viewport.scale;
+    // The drag surface goes in first and the boxes on top of it, so the paint
+    // order is the hit order: a press on empty paper starts a box, a press on an
+    // existing box selects it. The other order would bury every box under the
+    // surface and leave the only clickable thing on the page unreachable.
+    attachDesignerDrag(shell);
+    shell.boxes = el("div", undefined, "dz-layer");
+    shell.page.appendChild(shell.boxes);
+    designerPages[i] = shell;
+    drawDesignerPage(shell, viewport, gen);
+
+    const jump = button("Page " + (i + 1), "dz-thumb", () => {
+      shell.wrap.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+    designerStage.thumbs.appendChild(jump);
+  }
+  if (count < doc.numPages) {
+    host.appendChild(el("p", "Pages " + (count + 1) + "–" + doc.numPages +
+      " are not drawn, and boxes on them cannot be placed from here. Nothing drawn so far was lost.",
+      "warn small"));
+  }
+  renderBoxes();
+}
+
+// Paint one page at the scale its viewport says, and paint again afterwards if
+// the column asked for a different scale while that paint was in flight.
+//
+// A canvas is a bitmap, so changing the size of the paper means drawing it again;
+// and a resize fires an event per frame, while a pdf.js render takes longer than
+// a frame. Two renders on one context produce a page that is part one size and
+// part another. So a second request is not started — it is remembered, and the
+// drain loop below applies it once the canvas is free. Each pass paints the scale
+// the column wanted when the previous pass finished, which is what makes a
+// continuous drag converge on the final width instead of piling up work.
+function drawDesignerPage(shell, viewport, gen) {
+  if (shell.rendering) {
+    shell.wantViewport = viewport;
+    return Promise.resolve();
+  }
+  shell.rendering = true;
+  return paintDesignerPage(shell, viewport, gen).then(function drain() {
+    const next = shell.wantViewport;
+    shell.wantViewport = null;
+    if (!next) {
+      shell.rendering = false;
+      return undefined;
+    }
+    return paintDesignerPage(shell, next, gen).then(drain);
+  });
+}
+
+async function paintDesignerPage(shell, viewport, gen) {
+  // The scale the boxes are painted at, kept here rather than at the callers:
+  // shell.scale always describes the page that is actually on screen, so a
+  // request that was deferred cannot leave the boxes sized for a page that was
+  // never drawn.
+  shell.scale = viewport.scale;
+  // The factor the vendored sheet multiplies every widget length by. A real
+  // PDFPageView writes it; this is the same line on the same kind of element.
+  shell.page.style.setProperty("--scale-factor", String(viewport.scale));
+  shell.page.style.width = viewport.width + "px";
+  shell.page.style.height = viewport.height + "px";
+  shell.canvas.width = Math.floor(viewport.width);
+  shell.canvas.height = Math.floor(viewport.height);
+  try {
+    await shell.pdfPage.render({
+      canvasContext: shell.canvas.getContext("2d"),
+      canvas: shell.canvas,
+      viewport: viewport,
+      // ENABLE_STORAGE, as in the workbench: the canvas carries the widgets' own
+      // appearances, so an untouched field shows what the template shipped with
+      // it rather than an empty rectangle waiting for a DOM widget that may
+      // never arrive. The storage is the page's own, kept on the shell so a
+      // resize that re-renders keeps what the operator typed.
+      annotationMode: pdfjsLibs.pdf.AnnotationMode.ENABLE_STORAGE,
+      annotationStorage: shell.fieldStorage,
+      background: "#ffffff",
+    }).promise;
+  } catch (err) {
+    if (gen !== designerSeq) return;
+    shell.cap.textContent = "Page " + (designerPages.indexOf(shell) + 1) +
+      " could not be drawn: " + (err.message || err);
+    shell.cap.className = "muted small wb-pdf-cap bad";
+  }
+  if (gen !== designerSeq) return;
+  await attachDesignerFields(shell, viewport, gen);
+}
+
+
+// The designer's own overlay of the fields the document already has.
+//
+// An AcroForm is the only kind of form the PDF supports, so a template that
+// arrives with fields already in it has, on its page, exactly the controls the
+// operator is being asked to place. Before this the designer painted those pages
+// with annotationMode 0 — paper only — and a document that came in with fields
+// looked blank, so every field had to be drawn again by hand.
+//
+// The widgets are pdf.js's own, from the same AnnotationLayerBuilder the
+// workbench drives, which means:
+//   - the control is at the rectangle the PDF gives it, not one guessed here;
+//   - a checkbox is a checkbox, a dropdown is a select, a radio group shares one
+//     name and so behaves as a group in the browser as well as in the file;
+//   - whatever is typed is held in the page's annotationStorage, which is the
+//     same place the fill path reads a signed document's values from.
+//
+// The layer is rebuilt on every re-render, because the widgets are absolutely
+// positioned in the page's user-space units and are sized by the vendored
+// stylesheet from --scale-factor; pdf.js has no re-scale path for a live layer.
+async function attachDesignerFields(shell, viewport, gen) {
+  const { pdf, viewer } = pdfjsLibs;
+  if (!pdf || !viewer || !shell.pdfPage) return;
+
+  // The layer is about to be thrown away and rebuilt at the new scale. Reading
+  // what it holds first is the only way the operator's typing survives that.
+  snapshotDesignerFields(shell);
+  if (shell.fieldLayer) {
+    if (shell.fieldLayer.cancel) shell.fieldLayer.cancel();
+    shell.fieldLayer.div.remove();
+    shell.fieldLayer = null;
+  }
+  shell.fieldCount = 0;
+  // The same storage object the page was painted from, kept for the life of the
+  // shell. A resize re-renders and re-builds the layer, and a fresh storage each
+  // time would quietly empty every box the operator had typed.
+  const storage = shell.fieldStorage || pageStorage();
+  shell.fieldStorage = storage;
+  // The storage is keyed by pdf.js's own annotation id, and that id comes from
+  // the field name. Keeping the id -> name map here is what lets a typed value
+  // be sent back under the qualified name the fill spec matches on.
+  //
+  // The second map carries the mark a widget EXPORTS, which for a radio is not
+  // on the DOM at all: four widgets of one group are all named Group11 and all
+  // carry the DOM value "on", so the only thing distinguishing them is the
+  // /AS in the file. Without it, choosing the third radio reports the same value
+  // as choosing the first.
+  const names = new Map();
+  const marks = new Map();
+  try {
+    for (const a of await shell.pdfPage.getAnnotations()) {
+      if (!a.fieldName) continue;
+      names.set(a.id, a.fieldName);
+      // A check box says exportValue; a radio says buttonValue, because for a
+      // radio the mark belongs to the widget rather than to the group.
+      const mark = a.exportValue || a.buttonValue;
+      if (mark && mark !== "Off") marks.set(a.id, mark);
+    }
+  } catch (err) { /* no annotation dictionary on this page: nothing to overlay */ }
+  shell.fieldNames = names;
+  shell.fieldMarks = marks;
+
+  const builder = new viewer.AnnotationLayerBuilder({
+    pdfPage: shell.pdfPage,
+    linkService: new viewer.SimpleLinkService(),
+    annotationStorage: storage,
+    renderForms: true,
+    imageResourcesPath: PDFJS_DATA_URL + "web/images/",
+  });
+  try {
+    await builder.render({
+      viewport: viewport,
+      intent: "display",
+      optionalContentConfigPromise: shell.doc
+        ? shell.doc.getOptionalContentConfig({ intent: "display" })
+        : undefined,
+    });
+  } catch (err) {
+    if (gen === designerSeq) builder.cancel();
+    return;
+  }
+  if (gen !== designerSeq) { builder.cancel(); return; }
+  pdf.setLayerDimensions(builder.div, viewport);
+  builder.div.classList.add("dz-fieldlayer");
+  shell.page.appendChild(builder.div);
+  shell.fieldLayer = builder;
+
+  // Put the operator's typing onto the new widgets.
+  //
+  // A re-render builds the controls from the PDF dictionary, so a freshly built
+  // layer carries the template's values and nothing else. Without this step,
+  // resizing the window — which re-renders every page — would undo whatever had
+  // been typed, and the operator would watch their own typing vanish because
+  // they moved the window edge.
+  restoreDesignerFields(shell);
+
+  shell.fieldCount = names.size;
+  updateDesignerFieldCount();
+}
+// The controls this operator has touched, by pdf.js element id.
+//
+// Recording the touches rather than comparing values at re-render time is what
+// makes the rule exact: a value equal to the file's own default is not an edit,
+// but a deliberately cleared box IS an edit and must stay cleared.
+function snapshotDesignerFields(shell) {
+  if (!shell.fieldLayer) return;
+  const held = new Map();
+  for (const inp of shell.fieldLayer.div.querySelectorAll("input, textarea, select")) {
+    const id = inp.getAttribute("data-element-id");
+    if (!id) continue;
+    if (inp.type === "checkbox" || inp.type === "radio") {
+      held.set(id, { checked: inp.checked, mark: inp.getAttribute("exportValue") || inp.value });
+      continue;
+    }
+    held.set(id, {
+      value: inp.multiple
+        ? [...inp.selectedOptions].map(o => o.value)
+        : inp.value,
+    });
+  }
+  shell.fieldState = held;
+}
+
+// Put the operator's typing back on freshly built widgets.
+//
+// Every value is restored, not only the ones that differ from the file's own:
+// a box the operator deliberately CLEARED holds a value equal to the default
+// the new widget arrives with, and "restore the differences" would quietly
+// re-tick it. A whole-page snapshot is what makes a cleared box stay cleared.
+function restoreDesignerFields(shell) {
+  if (!shell.fieldLayer || !shell.fieldState) return;
+  for (const [id, held] of shell.fieldState) {
+    const inp = shell.fieldLayer.div.querySelector('[data-element-id="' + id + '"]');
+    if (!inp) continue;
+    if (inp.type === "checkbox" || inp.type === "radio") {
+      inp.checked = !!held.checked;
+      continue;
+    }
+    if (inp.multiple) {
+      const want = held.value || [];
+      for (const o of inp.options) o.selected = want.indexOf(o.value) >= 0;
+      continue;
+    }
+    inp.value = held.value === undefined || held.value === null ? "" : held.value;
+  }
+}
+
+
+// The count line, which has two halves: what the document already has, and what
+// the operator has drawn over it.
+function updateDesignerFieldCount() {
+  if (!designerCountLine) return;
+  let existing = 0;
+  for (const shell of designerPages) {
+    if (shell && shell.fieldCount) existing += shell.fieldCount;
+  }
+  const parts = [];
+  if (existing) {
+    parts.push(existing + " field" + (existing === 1 ? "" : "s") +
+      " already in this document — type in them on the page");
+  }
+  parts.push(designerBoxes.length + " box" + (designerBoxes.length === 1 ? "" : "es") + " drawn");
+  designerCountLine.textContent = parts.join(". ");
+}
+
+// The page's typed values, keyed by the qualified field name the fill spec uses.
+//
+// pdf.js keys its storage by annotation id, which is derived from the field name
+// rather than being it; the join is the map built in attachDesignerFields, which
+// came from the same getAnnotations() call that produced the ids.
+function designerPageValues() {
+  const out = {};
+  for (const shell of designerPages) {
+    if (!shell || !shell.fieldLayer || !shell.fieldNames) continue;
+    for (const inp of shell.fieldLayer.div.querySelectorAll("input, textarea, select")) {
+      const name = shell.fieldNames.get(inp.getAttribute("data-element-id"));
+      if (!name) continue;
+      if (inp.type === "checkbox") {
+        if (inp.checked) out[name] = true;
+        continue;
+      }
+      if (inp.type === "radio") {
+        if (!inp.checked) continue;
+        // The group name is the key the fill matches on, and the value has to be
+        // the mark THIS widget exports — /AS in the file, which is why it lives
+        // in shell.fieldMarks rather than on the input. The DOM value of every
+        // widget in a radio group is "on".
+        out[name] = shell.fieldMarks && shell.fieldMarks.get(inp.getAttribute("data-element-id"))
+          || inp.getAttribute("exportValue") || true;
+        continue;
+      }
+      const v = inp.value;
+      if (v === "" || v === undefined) continue;
+      if (inp.multiple) { out[name] = [...inp.selectedOptions].map(o => o.value); continue; }
+      out[name] = v;
+    }
+  }
+  return out;
+}
+
+// Reflow the drawn pages into whatever width the paper column has now.
+//
+// Called from a ResizeObserver on that column. The drawing is NOT re-parsed and
+// the boxes are NOT touched: every stored coordinate is in PDF user units, which
+// do not care what scale the page happens to be painted at, so a resize moves
+// paint and nothing else. Re-rendering the PDF is unavoidable, because a canvas
+// is a bitmap — the only way to make it wider is to draw it again at a wider
+// scale.
+//
+// The re-render is debounced by one frame and guarded by designerSeq, so dragging
+// the window edge does not queue a dozen pdf.js renders for a page that may have
+// been navigated away from between the frames.
+function designerFitPages() {
+  if (!designerStage || !designerPages.length) return;
+  const host = designerStage.canvasCol;
+  if (!host || !host.parentNode) return;
+  const avail = host.clientWidth;
+  let changed = false;
+  designerPages.forEach((shell) => {
+    if (!shell || !shell.pdfPage || !shell.user) return;
+    const scale = designerFitScale(shell.user.w, avail);
+    if (Math.abs(scale - shell.scale) < 0.01) return; // the column barely moved
+    changed = true;
+    renderShellAt(shell, scale);
+  });
+  if (changed) renderBoxes();
+}
+
+// Repaint one page at a given scale, then re-place the boxes over whatever was
+// actually painted. Whether this paint ran now or was queued behind one already
+// running is drawDesignerPage's business, not this function's.
+function renderShellAt(shell, scale) {
+  return drawDesignerPage(shell, shell.pdfPage.getViewport({ scale: scale }), designerSeq)
+    .then(() => renderBoxes());
+}
+
+let designerFitQueued = false;
+function queueDesignerFit() {
+  if (designerFitQueued) return;
+  designerFitQueued = true;
+  const run = () => {
+    designerFitQueued = false;
+    designerFitPages();
+  };
+  // requestAnimationFrame where there is one; a plain timeout otherwise, so the
+  // function stays callable in a test that has neither.
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  else setTimeout(run, 16);
+}
+
+// A point on the page element, in PDF user units from the bottom left. Every
+// number here is a ratio of the element to the page, so the mapping is correct
+// whatever size the page is painted at.
+// The point under a pointer, in PDF user units. The DOM half is one line; the
+// arithmetic is designerUserPoint, which is pure and is what the geometry test
+// in designer_test.go runs.
+function designerPoint(shell, ev) {
+  return designerUserPoint(shell, shell.page.getBoundingClientRect(),
+    ev.clientX, ev.clientY);
+}
+
+// A distance across an element to a distance across the page it shows.
+//
+// Everything here is a ratio: the fraction of the element the pointer is at,
+// times the page's own size in points. That is deliberate. The element's size is
+// whatever the layout and the browser zoom made it, the page's size is whatever
+// the PDF says it is, and neither is a number this file gets to assume. The one
+// conversion that is not a ratio is the y, and it is a subtraction because a PDF
+// measures up from the bottom of the page while an element measures down from the
+// top of itself.
+//
+// A zero-sized element answers null rather than NaN. A page that has been added
+// to the document but not laid out measures 0x0, and NaN would reach the store as
+// "box 1: width is not a number" — an error message about a drag that in fact
+// happened before the page had a size.
+function designerUserPoint(shell, rect, clientX, clientY) {
+  if (!rect.width || !rect.height) return null;
+  return {
+    x: (clientX - rect.left) / rect.width * shell.user.w,
+    y: shell.user.h - (clientY - rect.top) / rect.height * shell.user.h,
+  };
+}
+
+function attachDesignerDrag(shell) {
+  const surface = el("div", undefined, "dz-surface");
+  shell.page.appendChild(surface);
+
+  let start = null;
+  let live = null;
+
+  function drop() {
+    if (live && live.parentNode) live.parentNode.removeChild(live);
+    live = null;
+    start = null;
+  }
+
+  surface.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    const p = designerPoint(shell, ev);
+    if (!p) return;
+    start = p;
+    live = el("div", undefined, "dz-rect drawing");
+    shell.boxes.appendChild(live);
+    placeDesignerRect(live, shell, p.x, p.y, 0, 0);
+    surface.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+
+  surface.addEventListener("pointermove", (ev) => {
+    if (!start || !live) return;
+    const p = designerPoint(shell, ev);
+    if (!p) return;
+    placeDesignerRect(live, shell,
+      Math.min(start.x, p.x), Math.min(start.y, p.y),
+      Math.abs(p.x - start.x), Math.abs(p.y - start.y));
+  });
+
+  surface.addEventListener("pointerup", (ev) => {
+    if (!start) return;
+    const p = designerPoint(shell, ev);
+    const from = start;
+    drop();
+    if (!p) return;
+    const x = Math.min(from.x, p.x);
+    const y = Math.min(from.y, p.y);
+    const w = Math.abs(p.x - from.x);
+    const h = Math.abs(p.y - from.y);
+    // A click is not a field, and a two-point-wide text box is a mystery to find
+    // and fix later. Refused here, where the hand is still on the mouse, rather
+    // than by the store after a Save.
+    if (w < 6 || h < 6) {
+      show("That is too small to be a field — drag a rectangle.", "warn");
+      return;
+    }
+    designerBoxes.push({
+      page: designerPages.indexOf(shell) + 1,
+      kind: designerTool,
+      name: autoFieldName(designerBoxes, designerTool),
+      x: round2(x), y: round2(y), w: round2(w), h: round2(h),
+      required: true, default_value: "",
+    });
+    designerSel = designerBoxes.length - 1;
+    renderDesignerList();
+    renderBoxes();
+  });
+
+  // A drag that leaves the window, or that the OS takes for a gesture, must not
+  // leave a rectangle following the pointer forever.
+  surface.addEventListener("pointercancel", drop);
+}
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+// A field name has to be unique across the document, and a party reads it in the
+// form they sign. Generating one keeps the operator drawing instead of naming;
+// the name is one click from being whatever the form calls it.
+function autoFieldName(boxes, kind) {
+  const base = kindLabel(kind);
+  const taken = {};
+  for (const b of boxes) taken[b.name] = true;
+  let n = 1;
+  while (taken[base + " " + n]) n++;
+  return base + " " + n;
+}
+
+function placeDesignerRect(div, shell, x, y, w, h) {
+  const st = designerBoxStyle(shell, { x: x, y: y, w: w, h: h });
+  div.style.left = st.left;
+  div.style.top = st.top;
+  div.style.width = st.width;
+  div.style.height = st.height;
+}
+
+// The reverse of designerUserPoint: a box in PDF user units to the four CSS
+// lengths that paint it over the canvas. Pure, and the counterpart the round trip
+// in designer_test.go closes against — the two directions are written here, in
+// this file, and the only way either can be wrong alone is for this pair to
+// disagree, which is the single most likely way to ship a designer whose boxes
+// draw in one place and sign in another.
+function designerBoxStyle(shell, box) {
+  return {
+    left: (box.x * shell.scale) + "px",
+    // The whole conversion, in one subtraction: y is measured up from the bottom
+    // of the page, top is measured down from the top of the element, and the box's
+    // own height has to come off as well or the rectangle sits one box-too-high.
+    top: ((shell.user.h - box.y - box.h) * shell.scale) + "px",
+    width: (box.w * shell.scale) + "px",
+    height: (box.h * shell.scale) + "px",
+  };
+}
+
+// Paint the saved boxes. Called from every change — the drag, the rename, the
+// delete, the selection — so the rectangles on the paper and the rows in the
+// list cannot drift into disagreeing about how many boxes there are.
+function renderBoxes() {
+  designerPages.forEach((shell, i) => {
+    if (!shell || !shell.boxes) return;
+    dzClear(shell.boxes);
+    const page = i + 1;
+    designerBoxes.forEach((box, bi) => {
+      if (box.page !== page) return;
+      const div = el("div", undefined, "dz-rect" + (bi === designerSel ? " sel" : ""));
+      placeDesignerRect(div, shell, box.x, box.y, box.w, box.h);
+      div.appendChild(el("span", box.name, "dz-tag"));
+      // The field's own text, shown inside the box so the operator can see what
+      // will be written. A drawn box that only ever shows its name cannot show
+      // that its value is empty, which is how a typed value goes missing without
+      // anyone noticing.
+      if (box.default_value) {
+        div.appendChild(el("span", box.default_value, "dz-boxtext"));
+      }
+      div.style.pointerEvents = "auto";
+      // Clicking the box on the page selects its row. The rectangle is what the
+      // operator is looking at; making them find it in a list of twenty is a
+      // round trip through the wrong column.
+      div.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        designerSel = (designerSel === bi) ? -1 : bi;
+        renderDesignerList();
+        renderBoxes();
+      });
+      shell.boxes.appendChild(div);
+    });
+  });
+}
+
+// ---------------------------------------------------------------- dispatch
+//
+// The dispatch form lives on this page because the point of drawing fields is to
+// send them, and a designer that sends the operator to another page to dispatch
+// is a designer that makes them re-find the drawing.
+
+function designerDispatchCard(main) {
+  const box = card("Send for signature",
+    "Creates an envelope whose document is this drawing. The parties sign the page you see above.");
+  main.appendChild(box);
+
+  const title = el("input");
+  title.placeholder = "e.g. NDA — Q1 vendors";
+  box.appendChild(dzField("Title", title));
+
+  const subject = el("input");
+  subject.placeholder = "Subject of the invitation email";
+  box.appendChild(dzField("Subject", subject));
+
+  const message = el("textarea");
+  message.rows = 3;
+  message.placeholder = "Message shown to the parties";
+  box.appendChild(dzField("Message", message));
+
+  box.appendChild(el("h3", "Parties"));
+  const parties = el("div", undefined, "dz-parties");
+  box.appendChild(parties);
+  designerPartyRows = [];
+  addDesignerParty(parties, "Ann Example", "ann@example.com");
+  addDesignerParty(parties, "Ben Example", "ben@example.com");
+  box.appendChild(button("Add party", "", () => addDesignerParty(parties, "", "")));
+
+  box.appendChild(button("Send for signature", "primary", () => {
+    confirmRun("Create the envelope and invite the parties?", () => {
+      designerSend(title.value.trim(), subject.value.trim(), message.value.trim());
+    })();
+  }));
+}
+
+function addDesignerParty(host, name, email) {
+  const row = el("div", undefined, "dz-party");
+  const n = el("input");
+  n.placeholder = "Name";
+  n.value = name;
+  n.setAttribute("aria-label", "Party name");
+  const e = el("input");
+  e.placeholder = "Email";
+  e.value = email;
+  e.type = "email";
+  e.setAttribute("aria-label", "Party email");
+  const entry = { row: row, name: n, email: e };
+  const rm = button("−", "", () => {
+    const i = designerPartyRows.indexOf(entry);
+    if (i >= 0) designerPartyRows.splice(i, 1);
+    row.parentNode.removeChild(row);
+  });
+  rm.setAttribute("aria-label", "Remove this party");
+  designerPartyRows.push(entry);
+  row.appendChild(n);
+  row.appendChild(e);
+  row.appendChild(rm);
+  host.appendChild(row);
+}
+
+async function designerSend(title, subject, message) {
+  if (!designerDoc) {
+    show("Open a template first.", "bad");
+    return;
+  }
+  if (!title) {
+    show("The envelope needs a title.", "bad");
+    return;
+  }
+  // Computed before the refusal below, because it is part of what the operator
+  // has contributed: a document that shipped its own AcroForm can be dispatched
+  // from here with nothing drawn, on the strength of the values typed into the
+  // controls the file already has.
+  const typed = designerPageValues();
+  const typedNames = Object.keys(typed);
+
+  if (!designerBoxes.length && !typedNames.length) {
+    show("Nothing is drawn and nothing is typed — an envelope with no fields is not what you meant to send.", "warn");
+    return;
+  }
+  const parties = [];
+  for (const entry of designerPartyRows) {
+    const nm = entry.name.value.trim();
+    const em = entry.email.value.trim();
+    if (!nm && !em) continue;
+    if (!nm || !em) {
+      show("Each party needs both a name and an email.", "bad");
+      return;
+    }
+    parties.push({ name: nm, email: em, order: parties.length + 1, reason: "" });
+  }
+  if (!parties.length) {
+    show("At least one party.", "bad");
+    return;
+  }
+
+  // The spec is the same document POST /api/v1/envelopes takes, with one part
+  // absent: there is no filled template in this request, because the server
+  // writes the drawn fields itself from the saved drawing. "values" is what was
+  // typed into the page's own controls, and nothing else — the rest of the form
+  // is left blank for the parties to fill.
+  // Save, then send. dispatch reads the drawing back from the store by sha, so
+  // boxes that were never saved are not in the envelope the parties get — the
+  // server would answer with the previous drawing, or with the 400 below if there
+  // was none. Sending first would be a 201 for a form nobody drew.
+  // Compared by content, not by count: a box that was already saved and whose
+  // value has just been typed into is a change the parties must see, and a count
+  // would call it unchanged.
+  if (designerSavedFp === null || boxesFingerprint() !== designerSavedFp) {
+    if (!(await designerSave(true))) return;
+  }
+
+  const spec = { fill: { values: typed }, subject: subject, message: message };
+  const form = new FormData();
+  form.append("spec", JSON.stringify(spec));
+  form.append("parties", JSON.stringify(parties));
+  form.append("title", title);
+
+  let res;
+  try {
+    res = await api("/designer/" + designerDoc.sha + "/dispatch", { method: "POST", body: form });
+  } catch (err) {
+    show("Dispatch failed: " + err.message, "bad");
+    return;
+  }
+  if (!res.ok) {
+    show(await problem(res), "bad");
+    return;
+  }
+  let body;
+  try {
+    body = await res.json();
+  } catch (err) {
+    show("Dispatch did not answer with JSON.", "bad");
+    return;
+  }
+  showDesignerLinks(body);
+}
+
+// The links, once. A raw signing token exists at no other moment, so a dialog
+// that can be reopened later would be a dialog that shows nothing.
+//
+// This is the app's one dialog slot, not a second mechanism beside it: the
+// signing links are the same kind of object as a saved PDF — an answer that is
+// shown once and is gone from the DOM afterwards — and clear() only knows how to
+// take down resultDialog. A dialog held anywhere else survives the operator
+// leaving the page and blocks the next view with a backdrop nobody clicked.
+function showDesignerLinks(created) {
+  closeResultDialog();   // one at a time: this replaces any dialog already open
+  const env = created.envelope || {};
+  const links = created.links || [];
+  const dlg = el("dialog", undefined, "result");
+  const heading = el("h2", "Sent");
+  heading.id = "result-title-" + (++resultSeq);
+  dlg.setAttribute("aria-labelledby", heading.id);
+  dlg.appendChild(heading);
+  dlg.appendChild(el("p", "Envelope " + (env.id || "") + ", status " + (env.status || "ready") +
+    ". " + links.length + " party(s) invited.", "meta"));
+  dlg.appendChild(el("p", "Copy each link now. The signing token is not shown again.", "muted small"));
+
+  const list = el("ul", undefined, "plain");
+  for (const link of links) {
+    const li = el("li");
+    li.appendChild(el("span", (link.email || link.party_id) + " · " + link.order, "grow"));
+    const a = el("a", "Sign now");
+    a.href = link.url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    li.appendChild(a);
+    li.appendChild(copyButton(link.url));
+    list.appendChild(li);
+  }
+  dlg.appendChild(list);
+  dlg.appendChild(button("Done", "close", () => closeResultDialog()));
+  // Registered before open(), so the "close" listener below has an open dialog to
+  // compare against, and Esc on a dialog the operator already replaced cannot
+  // take the replacement down. No blob URL is involved, so revokeObjectURL has
+  // nothing to do and dropResultDialog is already the right teardown.
+  resultDialog = dlg;
+  document.body.appendChild(dlg);
+  dlg.addEventListener("click", (ev) => { if (ev.target === dlg) closeResultDialog(); });
+  dlg.addEventListener("close", () => { if (resultDialog === dlg) dropResultDialog(); });
+  if (typeof dlg.showModal === "function") dlg.showModal();
+  else dlg.setAttribute("open", "");
+}
+
 
 // ---------------------------------------------------------------- entry point
 

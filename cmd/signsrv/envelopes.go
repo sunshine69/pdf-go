@@ -149,7 +149,7 @@ func (s *server) handleCreateEnvelopes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, ok := s.decodeCreate(w, r)
+	body, ok := s.decodeCreate(w, r, fillRequired)
 	if !ok {
 		return
 	}
@@ -197,9 +197,27 @@ func (s *server) createAndAnswer(w http.ResponseWriter, r *http.Request, actor s
 	writeJSON(w, http.StatusCreated, out)
 }
 
+// fillRule decides whether an empty spec.fill is a mistake or the point.
+type fillRule int
+
+const (
+	// fillRequired is the upload path. A caller who uploads a form and sends no
+	// value, logo, or paint has almost certainly forgotten the --fill file, and
+	// a 201 over an empty form is a party signing a blank page.
+	fillRequired fillRule = iota
+	// fillOptional is the designer path. There is no fill in that request by
+	// construction: the payload is the drawing, which the server turned into
+	// fields before this ran, and the operator is dispatching a blank form for
+	// other people to fill. Refusing it would refuse the feature. Nothing
+	// downstream depends on non-emptiness — the strict fill is strict about
+	// *unknown* names, not about empty ones, and it is that name check which is
+	// the real gate that the boxes became fields.
+	fillOptional
+)
+
 // decodeCreate reads the JSON fields of the form. Every field is decoded
 // against its own struct, so a bad parties array names the field.
-func (s *server) decodeCreate(w http.ResponseWriter, r *http.Request) (createBody, bool) {
+func (s *server) decodeCreate(w http.ResponseWriter, r *http.Request, fill fillRule) (createBody, bool) {
 	var out createBody
 
 	title := r.FormValue("title")
@@ -228,7 +246,8 @@ func (s *server) decodeCreate(w http.ResponseWriter, r *http.Request) (createBod
 			`{"fill":{"values":{"field":"text"}}}`)
 		return out, false
 	}
-	if len(doc.Fill.Values) == 0 && len(doc.Fill.Logos) == 0 && len(doc.Fill.Paints) == 0 {
+	if fill == fillRequired &&
+		len(doc.Fill.Values) == 0 && len(doc.Fill.Logos) == 0 && len(doc.Fill.Paints) == 0 {
 		writeField(w, "spec.fill", "empty",
 			"fill needs at least one value, logo, or paint")
 		return out, false
