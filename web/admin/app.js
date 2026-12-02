@@ -2314,13 +2314,17 @@ function showDocumentMode(mode) {
 // an operator's drawing in a browser that any tab can read is a third place for
 // it to be wrong.
 
-// What the writer can turn a rectangle into. A checkbox and a signature are
+// What the writer can turn a rectangle into. A checkbox and a date are
 // rectangles too, and the store would happily hold them; internal/pdf/fielded.go
-// makes text fields and nothing else, so the toolbox says so rather than letting
-// an operator draw twenty boxes that come back as a validation error.
+// makes text fields and signature fields, so the toolbox says which are not
+// ready rather than letting an operator draw twenty boxes that come back as a
+// validation error.
 const DESIGNER_KINDS = [
   ["text", "Text", true],
-  ["signature", "Signature", false],
+  // A signature box is written as a /FT/Sig field, and the party matched to its
+  // name signs inside it — so naming a box "Ann" puts Ann's signature on that
+  // rectangle instead of the default column on page one.
+  ["signature", "Signature", true],
   ["checkbox", "Checkbox", false],
   ["date", "Date", false],
 ];
@@ -2639,7 +2643,7 @@ function renderDesignerStage() {
       // Present and refused, rather than absent: the shape of the next release
       // is visible, and the reason is on the line rather than in the issue.
       b.disabled = true;
-      b.title = "The writer makes text fields only today. A box of this kind " +
+      b.title = "The writer cannot draw this kind yet. A box of this kind " +
         "would be saved and then refused.";
     } else if (kind === designerTool) {
       b.classList.add("on");
@@ -2832,7 +2836,12 @@ function renderDesignerList() {
 
     const name = el("input");
     name.value = box.name;
-    name.placeholder = "field name";
+    // For a signature box the name is not a label, it is the instruction: the
+    // party whose name matches this box signs in it. Naming that here, on the
+    // field that does the matching, is the only place the operator can say it.
+    name.placeholder = box.kind === "signature"
+      ? "party name, e.g. Ann — that party signs here"
+      : "field name";
     name.spellcheck = false;
     name.setAttribute("aria-label", "Name of box " + (i + 1));
     name.classList.add("dz-name");
@@ -2850,11 +2859,22 @@ function renderDesignerList() {
     // control for it, a drawn box could only ever be an empty field, and the
     // text an operator typed onto the page went nowhere.
     const val = el("input");
+    // A signature box holds nothing until the signing pass stamps it, so a value
+    // typed here would be a field value a viewer shows under a signature that has
+    // not happened yet. Its name is the whole instruction: the party whose name
+    // matches this box signs in it.
+    val.placeholder = box.kind === "signature"
+      ? "nothing to type — the name above decides who signs"
+      : "value in the field (optional)";
     val.value = box.default_value || "";
-    val.placeholder = "value in the field (optional)";
     val.spellcheck = false;
     val.classList.add("dz-boxvalue");
     val.setAttribute("aria-label", "Value in box " + (i + 1));
+    if (box.kind === "signature") {
+      val.disabled = true;
+      val.title = "A signature area holds nothing until that party signs. " +
+        "The box's name is what matches it to a party.";
+    }
     val.addEventListener("click", (ev) => ev.stopPropagation());
     val.addEventListener("input", () => {
       box.default_value = val.value;

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sunshine69/pdf-go/internal/pdf"
 	"github.com/sunshine69/pdf-go/internal/schema"
 	"github.com/sunshine69/pdf-go/internal/signfill"
 	"github.com/sunshine69/pdf-go/internal/signmail"
@@ -42,10 +43,18 @@ const MaxParties = 20
 
 // Party is one signing party as the create request supplies it.
 type Party struct {
-	Email  string
-	Name   string
-	Order  int
-	Reason string
+	Email  string `json:"email"`
+	Name   string `json:"name"`
+	Order  int    `json:"order"`
+	Reason string `json:"reason"`
+	// SigField names the signature area this party signs in — the field the
+	// designer drew for them. Empty means the envelope's own widget applies.
+	//
+	// It is a field name rather than a rectangle for the same reason Widget.Field
+	// is: the rectangle belongs to the document, and reading it back at signing
+	// time means a box that moves is repaired by the document rather than by a
+	// stale row written hours earlier.
+	SigField string `json:"sig_field"`
 }
 
 // Widget is the signature appearance placement, kept with the envelope so the
@@ -72,10 +81,15 @@ type CreateRequest struct {
 	Title     string
 	ExpiresIn time.Duration
 	Widget    Widget
-	Subject   string
-	Message   string
-	Actor     string // the client or admin who created it, recorded in the event
-	LinkBase  string // public_url, used to build each link in the response
+	// SigBoxes are the signature areas the designer drew. Create matches them to
+	// the parties in signing order and records the match on each party row, so
+	// the batch stamps each signature in the box that was drawn for it instead
+	// of stacking everyone into the default column on page 1.
+	SigBoxes []pdf.SignatureBox
+	Subject  string
+	Message  string
+	Actor    string // the client or admin who created it, recorded in the event
+	LinkBase string // public_url, used to build each link in the response
 
 	// NotifyEmail is the drafter's address: who to tell when a party declines
 	// or an invitation can never be delivered. Empty is the default and the
@@ -310,6 +324,45 @@ func (d *Deps) Create(ctx context.Context, r CreateRequest) (*Created, error) {
 		return nil, err
 	}
 
+	// Which box each party signs in, decided here rather than in the batch. The
+	// document that carries the signature is in hand now, so a box on a page the
+	// filled document does not have is refused to the operator who drew it, at
+	// the click that drew it — not hours later to a party who cannot fix it.
+	//
+	// A party that matches no box keeps SigField empty and signs wherever the
+	// envelope's widget says, which is every envelope created before boxes
+	// existed and every one whose drafter never picked the Signature tool.
+	sigFields := map[int]string{}
+	if len(r.SigBoxes) > 0 {
+		names := make([]string, 0, len(r.Parties))
+		byName := map[string]int{}
+		for _, p := range r.Parties {
+			key := strings.ToLower(strings.TrimSpace(p.Name))
+			if key == "" {
+				continue
+			}
+			names = append(names, key)
+			if _, seen := byName[key]; !seen {
+				byName[key] = p.Order
+			}
+		}
+		pages, err := pdf.PageCount(filled)
+		if err != nil {
+			return nil, validation("sig_boxes", err.Error(),
+				"the signed document could not be read to check the drawn signature areas")
+		}
+		placements, err := pdf.AssignSignatureBoxes(r.SigBoxes, names, pages)
+		if err != nil {
+			return nil, validation("sig_boxes", strings.TrimPrefix(err.Error(), "pdf: "),
+				"check the page numbers of the drawn signature areas against this document")
+		}
+		for name, pl := range placements {
+			if order, ok := byName[name]; ok {
+				sigFields[order] = pl.Field
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	if d.Clock != nil {
 		now = d.Clock().UTC()
@@ -398,6 +451,7 @@ func (d *Deps) Create(ctx context.Context, r CreateRequest) (*Created, error) {
 			TokenRaw:     token,
 			TokenExpires: formatTime(TokenExpiry(now, r.ExpiresIn, envExpiry)),
 			Reason:       p.Reason,
+			SigField:     sigFields[p.Order],
 		}
 		partyRows = append(partyRows, party)
 		links = append(links, Link{

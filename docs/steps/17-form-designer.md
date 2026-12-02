@@ -425,7 +425,11 @@ stay as they are:
  └───────────┴──────────────────────────────┴──────────────┘
 ```
 
-- Toolbox picks the kind; on v1 it offers **Text** and nothing else, as asked.
+- Toolbox picks the kind; it offers **Text** and **Signature**. A signature box is
+  written as a `/FT/Sig` field, and the party whose name matches the box's name
+  signs inside it — see `internal/pdf/sigboxes.go` and `parties.sig_field` (v12).
+  Checkbox and date are present but disabled: the fielded step cannot honour them
+  and would silently save a text box.
 - Drag on a page draws a dashed rect; releasing creates the field, names it
   (`Text Field 1`, the PDF's own convention, so the name means nothing to the
   signer and is still unique), and puts a text layer there for typing.
@@ -573,7 +577,12 @@ or state plainly that acceptance was run on a derived one.
    text box on a fieldless PDF, type, Save, Send to a party, open the party's
    link, sign, download, and the signed PDF carries both the drawn text and the
    signature in the right places.
-7. Checkbox, radio and signature kinds, once 1–6 hold.
+7. **Signature kind.** Done: `layoutKinds` accepts `signature`, `fielded` writes it
+   as a `/FT/Sig` field, and `parties.sig_field` (v12) records which party signs in
+   which box. Create matches boxes to parties — by name first, then reading order —
+   and refuses a box on a page the filled document does not have; the batch reads
+   the rectangle back out of the bytes it signs rather than trusting the saved row.
+   Checkbox and radio are still refused, for the reason in §7.
 
 ## 10. Invariants that must not move
 
@@ -799,8 +808,11 @@ should be a library at all — was raised by this step and deliberately left ope
       `POST /api/v1/forms/extract`, lists the drawn name at the drawn rect
 - [ ] Send on a fieldless PDF produces an envelope; the party's link opens; the
       signed download carries the drawn text and the signature, both where drawn
-- [ ] two parties, one signature box each: the stamps do not overlap
-      (`signpdf.PartyWidget` stacks them — prove it in the browser, not in code)
+- [x] two parties, one signature box each: the stamps do not overlap, proven in
+      code at the batch layer (`TestEachPartySignsInTheBoxDrawnForThem`,
+      `TestAPartyWithNoBoxOfTheirOwnDoesNotShareOne` — each party's stamp measured
+      against its own drawn rect, and every rect holding at most one stamp). Still
+      worth proving in a browser, since the code proves the rect and not the ink.
 - [ ] a signature box drawn at a given size **signs at that size**, proven by
       measuring the stamp on the downloaded PDF against the rect drawn on screen
       (there is no column to lose it from: `envelopes` has had `widget_field`,

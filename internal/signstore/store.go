@@ -308,7 +308,7 @@ type rowScanner interface {
 // ---------- parties ----------
 
 const partyCols = "id, envelope_id, order_idx, email, name, status, token_hash, token_raw," +
-	" token_expires_at, claim_at, consent_at, delivered_at, session_hash, reason"
+	" token_expires_at, claim_at, consent_at, delivered_at, session_hash, reason, sig_field"
 
 // CreateParty inserts a party. A duplicate (envelope_id, email) or
 // (envelope_id, order_idx) is returned as an error; the UNIQUE constraints
@@ -324,9 +324,9 @@ func (s *Store) CreateParty(ctx context.Context, p *Party) error {
 		return fmt.Errorf("signstore: party token_expires_at is required")
 	}
 	_, err := s.db.ExecContext(ctx,
-		"insert into parties("+partyCols+") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"insert into parties("+partyCols+") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		p.ID, p.EnvelopeID, p.OrderIdx, p.Email, p.Name, string(p.Status), p.TokenHash, p.TokenRaw,
-		p.TokenExpires, p.ClaimAt, p.ConsentAt, p.DeliveredAt, p.SessionHash, p.Reason)
+		p.TokenExpires, p.ClaimAt, p.ConsentAt, p.DeliveredAt, p.SessionHash, p.Reason, p.SigField)
 	return err
 }
 
@@ -343,7 +343,7 @@ func (s *Store) ListParties(ctx context.Context, envelopeID string) ([]Party, er
 		var p Party
 		if err := scanRow(rows, &p.ID, &p.EnvelopeID, &p.OrderIdx, &p.Email, &p.Name, &p.Status,
 			&p.TokenHash, &p.TokenRaw, &p.TokenExpires, &p.ClaimAt, &p.ConsentAt, &p.DeliveredAt,
-			&p.SessionHash, &p.Reason); err != nil {
+			&p.SessionHash, &p.Reason, &p.SigField); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -357,7 +357,7 @@ func (s *Store) GetParty(ctx context.Context, id string) (*Party, error) {
 	var p Party
 	err := scanRow(row, &p.ID, &p.EnvelopeID, &p.OrderIdx, &p.Email, &p.Name, &p.Status,
 		&p.TokenHash, &p.TokenRaw, &p.TokenExpires, &p.ClaimAt, &p.ConsentAt, &p.DeliveredAt,
-		&p.SessionHash, &p.Reason)
+		&p.SessionHash, &p.Reason, &p.SigField)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -379,7 +379,7 @@ func (s *Store) GetPartyByTokenHash(ctx context.Context, hash string) (*Party, e
 	var p Party
 	err := scanRow(row, &p.ID, &p.EnvelopeID, &p.OrderIdx, &p.Email, &p.Name, &p.Status,
 		&p.TokenHash, &p.TokenRaw, &p.TokenExpires, &p.ClaimAt, &p.ConsentAt, &p.DeliveredAt,
-		&p.SessionHash, &p.Reason)
+		&p.SessionHash, &p.Reason, &p.SigField)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -400,7 +400,7 @@ func (s *Store) GetPartyBySessionHash(ctx context.Context, hash string) (*Party,
 	var p Party
 	err := scanRow(row, &p.ID, &p.EnvelopeID, &p.OrderIdx, &p.Email, &p.Name, &p.Status,
 		&p.TokenHash, &p.TokenRaw, &p.TokenExpires, &p.ClaimAt, &p.ConsentAt, &p.DeliveredAt,
-		&p.SessionHash, &p.Reason)
+		&p.SessionHash, &p.Reason, &p.SigField)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}

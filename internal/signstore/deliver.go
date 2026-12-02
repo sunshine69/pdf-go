@@ -225,7 +225,7 @@ func (s *Store) ListUndeliveredParties(ctx context.Context, envelopeID string) (
 		var p Party
 		if err := scanRow(rows, &p.ID, &p.EnvelopeID, &p.OrderIdx, &p.Email, &p.Name, &p.Status,
 			&p.TokenHash, &p.TokenRaw, &p.TokenExpires, &p.ClaimAt, &p.ConsentAt, &p.DeliveredAt,
-			&p.SessionHash, &p.Reason); err != nil {
+			&p.SessionHash, &p.Reason, &p.SigField); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

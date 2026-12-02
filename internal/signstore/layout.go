@@ -29,11 +29,15 @@ type Layout struct {
 }
 
 // layoutKinds is what this build knows how to draw onto a PDF. A kind outside
-// this list is stored nowhere: the designer offers Text, and a checkbox is a
-// different annotation subtype with a different appearance stream, so accepting
-// "checkbox" here would save a row that the fielded step cannot honour and would
-// then silently produce a text box.
-var layoutKinds = map[string]bool{"text": true}
+// this list is stored nowhere: the designer offers Text and Signature, and a
+// checkbox is a different annotation subtype with a different appearance stream,
+// so accepting "checkbox" here would save a row that the fielded step cannot
+// honour and would then silently produce a text box.
+//
+// "signature" is a /FT/Sig field rather than a text one. It holds nothing until
+// the signing pass stamps it, which is why its box is also what decides where
+// that party's signature lands — see Party.SigField.
+var layoutKinds = map[string]bool{"text": true, "signature": true}
 
 // ErrDuplicateLayoutName reports a set that names two boxes the same thing.
 //

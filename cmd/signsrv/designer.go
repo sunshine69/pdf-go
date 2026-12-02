@@ -44,6 +44,7 @@ func drawnFields(layout []signstore.Layout) []pdf.DrawnField {
 			Page: l.Page,
 			Rect: [4]float64{l.X, l.Y, l.X + l.W, l.Y + l.H},
 			Text: l.DefaultValue,
+			Sig:  l.Kind == "signature",
 		})
 	}
 	return out
@@ -278,6 +279,33 @@ func (s *server) designerFielded(w http.ResponseWriter, r *http.Request) {
 // on the boxes, because it is the operator's drawing that is wrong.
 var errNoDesignerDoc = errors.New("designer: no such document")
 
+// designerSigBoxes is the signature half of the drawing: the boxes that were
+// saved as kind "signature", in document coordinates.
+//
+// They are read from the layout rather than from the fielded PDF because this is
+// the request that saves them, and the dispatch needs them to say which party
+// signs in which box before the envelope rows are written. The batch reads the
+// rectangles back out of the document it signs instead, so nothing here needs to
+// survive the fill and the certification.
+func (s *server) designerSigBoxes(r *http.Request) ([]pdf.SignatureBox, error) {
+	layout, err := s.store.GetLayout(r.Context(), r.PathValue("sha"))
+	if err != nil {
+		return nil, err
+	}
+	out := []pdf.SignatureBox{}
+	for _, l := range layout {
+		if l.Kind != "signature" {
+			continue
+		}
+		out = append(out, pdf.SignatureBox{
+			Name: l.Name,
+			Page: l.Page,
+			Rect: [4]float64{l.X, l.Y, l.X + l.W, l.Y + l.H},
+		})
+	}
+	return out, nil
+}
+
 // fieldedBytes reads the stored document and its layout and writes the boxes
 // onto the PDF. Shared by the endpoint that hands the artefact back and the one
 // that sends it, so both draw the same bytes.
@@ -363,6 +391,13 @@ func (s *server) designerSend(w http.ResponseWriter, r *http.Request) {
 			"save a layout with at least one box, or type into the fields the document already has")
 		return
 	}
+
+	boxes, err := s.designerSigBoxes(r)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "internal", "the layout read failed", "")
+		return
+	}
+	body.SigBoxes = boxes
 
 	s.logJSON(slog.LevelInfo, "designer dispatch requested", "document", r.PathValue("sha"),
 		"boxes", n, "actor", actor(r), "request", requestID(r.Context()))

@@ -11,6 +11,7 @@ import (
 
 	"time"
 
+	"github.com/sunshine69/pdf-go/internal/pdf"
 	"github.com/sunshine69/pdf-go/internal/signpdf"
 	"github.com/sunshine69/pdf-go/internal/signstore"
 )
@@ -269,6 +270,7 @@ func (d *Deps) runBatchItem(ctx context.Context, item *signstore.BatchItem) (*Ba
 	// the first one's box, and the overlap is invisible until someone prints it.
 	stackBase := alreadySigned(parties, revisions)
 	widgetBase := widgetOf(env)
+	boxes := partyBoxes(data)
 	order := make([]signstore.Party, 0, len(parties))
 	for _, p := range parties {
 		if p.Status == signstore.PartyConsented && !signed[p.ID] {
@@ -287,7 +289,17 @@ func (d *Deps) runBatchItem(ctx context.Context, item *signstore.BatchItem) (*Ba
 			d.finishBatch(ctx, item, out.Err)
 			return out, out.Err
 		}
-		asked := partyWidget(widgetBase, stackBase+i)
+		// A party with a box of their own gets it, exactly: no stack offset, no
+		// shared column. Two parties in one rectangle would be one illegible
+		// stamp, and Create hands each party a distinct box when there are
+		// enough boxes to go round. Everyone else shares the envelope's widget
+		// and is spread down the column as before.
+		asked := widgetBase
+		if p.SigField != "" {
+			asked = boxWidget(widgetBase, boxes, p.SigField)
+		} else {
+			asked = partyWidget(widgetBase, stackBase+i)
+		}
 		signedOut, err := d.Signer.SignParty(ctx, data, signpdf.PartyOptions{
 			Name:      p.Name,
 			Email:     p.Email,
@@ -341,7 +353,7 @@ func (d *Deps) runBatchItem(ctx context.Context, item *signstore.BatchItem) (*Ba
 			SHA256:          sha,
 			PrevID:          prevID,
 			Kind:            KindSign,
-			SigField:        fmt.Sprintf("Signature_%d", p.OrderIdx),
+			SigField:        revisionSigField(p),
 			PartyID:         p.ID,
 			CertSerial:      signedOut.Serial,
 			CertFingerprint: certFingerprint(signedOut.CertPEM),
@@ -599,6 +611,60 @@ func (d *Deps) consentImage(ctx context.Context, c *signstore.Consent) ([]byte, 
 		"consent", c.ID, "party", c.PartyID, "envelope", c.EnvelopeID,
 		"image_sha", c.ImageSHA)
 	return nil, nil
+}
+
+// partyBoxes reads the signature areas a document carries, keyed by field name.
+//
+// The rectangles are read from the bytes about to be signed rather than from the
+// layout rows the designer saved. Those rows describe the template, and the
+// document the batch signs has been filled and certified since — a page count
+// that grew, and a fill that may have moved things. The field is the durable
+// handle: it is the only fact about a drawn box that survives every step between
+// the drawing and the stamp, and reading it back here means the signature lands
+// where the box is now rather than where it was when it was drawn.
+//
+// A parse failure yields no boxes and the party falls back to the envelope's
+// widget. Refusing to sign because a form could not be read is worse than a
+// signature placed in the default column, and the placement is reported in the
+// audit event either way.
+func partyBoxes(data []byte) map[string]pdf.FieldTarget {
+	boxes, err := pdf.FieldPages(data)
+	if err != nil {
+		return nil
+	}
+	return boxes
+}
+
+// boxWidget places a signature in the drawn area named by field, over the
+// envelope's default placement. A name that is not in the document, or a field
+// with no widget, leaves the widget as it was — the same forgiving rule as the
+// envelope's own anchored field, for the same reason.
+func boxWidget(w signpdf.Widget, boxes map[string]pdf.FieldTarget, field string) signpdf.Widget {
+	t, _, ok := pdf.LookupTarget(boxes, field)
+	if !ok || !t.HasWidget || len(t.Rect) != 4 {
+		return w
+	}
+	w.Field = field
+	w.Page = t.Page
+	w.X = t.Rect[0]
+	w.Y = t.Rect[1]
+	w.W = t.Rect[2] - t.Rect[0]
+	w.H = t.Rect[3] - t.Rect[1]
+	return w
+}
+
+// revisionSigField names the field a signature revision claims to occupy.
+//
+// When the designer drew an area for this party the revision carries that name,
+// because it is the truth a verifier can check against the document. The
+// synthetic Signature_n is kept for everyone else: it has been written for every
+// signature since the column existed, and a report that names fields has to
+// describe envelopes nobody drew boxes for too.
+func revisionSigField(p signstore.Party) string {
+	if p.SigField != "" {
+		return p.SigField
+	}
+	return fmt.Sprintf("Signature_%d", p.OrderIdx)
 }
 
 // partyWidget places one signature, given where the envelope said the

@@ -19,8 +19,13 @@ const (
 	envelopeCols = "id, title, status, template_sha, filled_sha, current_sha, serial," +
 		" created_by, created_at, updated_at, expires_at, sent_at, delivered_at, cancelled_at, notify_email," +
 		" widget_field, widget_page, widget_x, widget_y, created_by_subject, widget_w, widget_h"
+	// partyCols mirrors signstore.partyCols. The two lists are a standing
+	// duplication with no type to keep them together, so a column added on one
+	// side is silently dropped on the other: a value built into the struct,
+	// written into the transaction, and never stored — which is what happened to
+	// sig_field the first time round, leaving every drawn box unread.
 	partyCols = "id, envelope_id, order_idx, email, name, status, token_hash, token_raw," +
-		" token_expires_at, claim_at, consent_at, delivered_at, session_hash, reason"
+		" token_expires_at, claim_at, consent_at, delivered_at, session_hash, reason, sig_field"
 	revisionCols = "id, envelope_id, sha256, prev_id, kind, sig_field, party_id," +
 		" cert_serial, cert_fingerprint, produced_by, size, created_at"
 )
@@ -63,9 +68,9 @@ func insertEnvelope(ctx context.Context, tx *sql.Tx, e *signstore.Envelope) erro
 
 func insertParty(ctx context.Context, tx *sql.Tx, p *signstore.Party) error {
 	_, err := tx.ExecContext(ctx,
-		"insert into parties("+partyCols+") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"insert into parties("+partyCols+") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		p.ID, p.EnvelopeID, p.OrderIdx, p.Email, p.Name, string(p.Status), p.TokenHash, p.TokenRaw,
-		p.TokenExpires, p.ClaimAt, p.ConsentAt, p.DeliveredAt, p.SessionHash, p.Reason)
+		p.TokenExpires, p.ClaimAt, p.ConsentAt, p.DeliveredAt, p.SessionHash, p.Reason, p.SigField)
 	return err
 }
 

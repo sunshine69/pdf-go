@@ -157,6 +157,9 @@ type Party struct {
 	DeliveredAt  string
 	SessionHash  string
 	Reason       string
+	// SigField is the name of the signature area the designer drew for this
+	// party. Empty means the envelope's own default widget applies.
+	SigField string
 }
 
 // Revision is a row of the revisions table. SHA-256 of the bytes, and the

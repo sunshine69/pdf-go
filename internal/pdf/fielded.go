@@ -14,6 +14,10 @@ type DrawnField struct {
 	Page int        // 1-based
 	Rect [4]float64 // llx, lly, urx, ury in PDF points
 	Text string     // the default value, drawn into the field
+	// Sig makes the box a signature field (/FT/Sig) rather than a text field.
+	// It is what a box drawn with the Signature tool is: an area to stamp a
+	// signature into, with a name the signing pass can address it by.
+	Sig bool
 }
 
 // Fielded writes a real AcroForm onto a document at the boxes an operator drew.
@@ -92,6 +96,17 @@ func Fielded(data []byte, fields []DrawnField) ([]byte, error) {
 			return nil, fmt.Errorf("pdf: field %q has an empty rectangle %v", d.Name, d.Rect)
 		}
 		page := pages[d.Page-1]
+
+		// A signature box is a field too, and it is the signing pass that puts
+		// anything in it. Drawing it as a text field would give the operator a
+		// box they can type into and the signature a corner of its own, which is
+		// the bug this kind exists to fix: the stamp lands wherever the service
+		// defaults to, page 1 for every document.
+		if d.Sig {
+			field := SignatureField(d.Name, page, d.Rect)
+			acro.Fields = append(acro.Fields, field)
+			continue
+		}
 
 		field := &model.FormFieldDict{
 			FormFieldInheritable: model.FormFieldInheritable{

@@ -429,11 +429,17 @@ func TestDesignerTakesThePageCountFromTheRenderer(t *testing.T) {
 // operator who cannot find "Signature" in the toolbox concludes the feature is
 // missing; one who can draw it and then gets a 400 concludes the feature is
 // broken. A disabled button with a title says which it is.
+//
+// Signature is in the ready column: the fielded step writes it as a /FT/Sig
+// field and the party matched to its name signs inside it. Checkbox and date are
+// still rectangles the store would hold and the writer would silently turn into
+// a text box, so they stay refused.
 func TestDesignerRefusesUnsupportedKindsInsteadOfHidingThem(t *testing.T) {
 	b := string(mustRead(t, "app.js"))
 	for _, want := range []string{
-		`["signature", "Signature", false]`,
+		`["signature", "Signature", true]`,
 		`["checkbox", "Checkbox", false]`,
+		`["date", "Date", false]`,
 		"b.disabled = true;",
 		"b.title =",
 	} {

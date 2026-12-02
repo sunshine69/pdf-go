@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -820,5 +821,104 @@ func TestDesignerASplitUploadIsADifferentDocument(t *testing.T) {
 	}
 	if boxes, _ := back["boxes"].([]any); len(boxes) != 1 {
 		t.Errorf("the earlier drawing should still be readable: %v", back["boxes"])
+	}
+}
+
+// The designer dispatch is the one path that knows both the drawn boxes and the
+// parties, so it is where the match between them is made: a box named for a
+// party must reach that party's row, because that row is what the batch reads
+// when it decides where to stamp.
+//
+// The named match is honoured before the positional one: "Ann Adamson" names
+// party one exactly, and she must get that rectangle rather than whichever box
+// reading order happens to hand her first. A signature on the wrong line of a
+// form looks exactly like a signature on the right one, so the only way to catch
+// it is to ask the row what it recorded.
+func TestDesignerDispatchMatchesADrawnBoxToItsParty(t *testing.T) {
+	ts, store := envelopeServer(t, testConfig(t))
+	token := accessOf(t, ts)
+	_, up := designerUploadPDF(t, ts, token, testTemplate(t))
+	sha, _ := up["sha"].(string)
+
+	boxes := `[{"name":"Vendor signature","page":1,"kind":"signature","x":60,"y":640,"w":180,"h":48},` +
+		`{"name":"Ann Adamson","page":1,"kind":"signature","x":60,"y":560,"w":180,"h":48},` +
+		`{"name":"Vendor name","page":1,"kind":"text","x":60,"y":520,"w":200,"h":22}]`
+	if code, body := designerPut(t, ts, token, sha, `{"boxes":`+boxes+`}`); code != http.StatusOK {
+		t.Fatalf("put layout: %d %v", code, body)
+	}
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	for k, v := range map[string]string{
+		"spec":    `{"subject":"Please sign","message":"The form is ready."}`,
+		"parties": `[{"email":"ann@example.com","name":"Ann Adamson","order":1},{"email":"ben@example.com","name":"Ben Brandt","order":2}]`,
+		"title":   "Drawn signature boxes",
+	} {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := designerPost(t, ts, token, "/api/v1/designer/"+sha+"/dispatch",
+		&body, w.FormDataContentType())
+	if code != http.StatusCreated {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+	env, _ := out["envelope"].(map[string]any)
+	id, _ := env["id"].(string)
+	if id == "" {
+		t.Fatalf("dispatch returned no envelope id: %v", out)
+	}
+
+	parties, err := store.ListParties(context.Background(), id)
+	if err != nil {
+		t.Fatalf("list parties: %v", err)
+	}
+	if len(parties) != 2 {
+		t.Fatalf("%d parties, want 2", len(parties))
+	}
+	if got := parties[0].SigField; got != "Ann Adamson" {
+		t.Errorf("Ann Adamson's row records sig_field %q; a party whose box was drawn "+
+			"for them must carry its name, or the batch stamps them in the default column", got)
+	}
+	// Ben names no box, and one box is still unused, so he takes it in reading
+	// order rather than sharing Ann's rectangle. The positional pass is what
+	// makes the feature work at all: boxes auto-named "Signature 1" and
+	// "Signature 2" match no party, and without it every signature in such an
+	// envelope lands in the default column on page 1 — the bug this fixes. What
+	// must not happen is two parties in one box, which is what the named match
+	// being honoured first protects against here.
+	if got := parties[1].SigField; got != "Vendor signature" {
+		t.Errorf("Ben Brandt's row records sig_field %q, want the unused box "+
+			"\"Vendor signature\"; two parties stamped into one rectangle is one "+
+			"illegible signature", got)
+	}
+
+	// The boxes are fields on the document the parties are sent, which is the
+	// other half of the same fact: a party matched to a name that is not in the
+	// PDF signs nowhere.
+	res, raw := designerGet(t, ts, token, "/api/v1/envelopes/"+id+"/document")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("fetch envelope document: %d", res.StatusCode)
+	}
+	code2, ex := uploadForm(t, ts, token, raw, nil)
+	if code2 != http.StatusOK {
+		t.Fatalf("extract envelope document: %d %v", code2, ex)
+	}
+	names := map[string]bool{}
+	if list, ok := ex["fields"].([]any); ok {
+		for _, f := range list {
+			if m, ok := f.(map[string]any); ok {
+				names[fmt.Sprint(m["name"])] = true
+			}
+		}
+	}
+	for _, want := range []string{"Vendor signature", "Ann Adamson", "Vendor name"} {
+		if !names[want] {
+			t.Errorf("the envelope's document does not carry the drawn box %q; it has %v", want, names)
+		}
 	}
 }

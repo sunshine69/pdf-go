@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sunshine69/pdf-go/internal/pdf"
 	"github.com/sunshine69/pdf-go/internal/signmail"
 	"github.com/sunshine69/pdf-go/internal/signstore"
 	"github.com/sunshine69/pdf-go/web"
@@ -73,6 +74,16 @@ func newBatchFixture(t *testing.T, nParties int) *batchFixture {
 // want is the batch's, not create's. tsaURL empty means the service's own.
 func newBatchFixtureWithTSA(t *testing.T, nParties int, tsaURL string) *batchFixture {
 	t.Helper()
+	return newBatchFixtureDrawn(t, nParties, tsaURL, sampleBytes(t), nil)
+}
+
+// newBatchFixtureDrawn is the fixture over a template the caller has prepared,
+// with signature areas handed to create the way the designer's dispatch does. A
+// nil boxes slice is an ordinary envelope with nothing drawn, which is what every
+// other batch test wants.
+func newBatchFixtureDrawn(t *testing.T, nParties int, tsaURL string, template []byte,
+	boxes []pdf.SignatureBox) *batchFixture {
+	t.Helper()
 	ctx := context.Background()
 	outbox := t.TempDir()
 	dir := t.TempDir()
@@ -103,9 +114,10 @@ func newBatchFixtureWithTSA(t *testing.T, nParties int, tsaURL string) *batchFix
 	}
 
 	created, err := d.Create(ctx, CreateRequest{
-		Template:  sampleBytes(t),
+		Template:  template,
 		Fill:      fillSpecFor(t, sampleBytes(t)),
 		Parties:   parties(nParties),
+		SigBoxes:  boxes,
 		Title:     "Batch unit test",
 		ExpiresIn: 48 * time.Hour,
 		Actor:     "api:test",

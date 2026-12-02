@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sunshine69/pdf-go/internal/pdf"
 	"github.com/sunshine69/pdf-go/internal/schema"
 	"github.com/sunshine69/pdf-go/internal/signauth"
 	"github.com/sunshine69/pdf-go/internal/signflow"
@@ -101,6 +102,10 @@ type createBody struct {
 	Subject   string          `json:"subject"`
 	Message   string          `json:"message"`
 	Parties   []signflow.Party
+	// SigBoxes are the signature areas the designer drew. The designer path
+	// fills them from the saved layout; a raw create may send them too, and then
+	// they are matched to the parties by name exactly as the designer's are.
+	SigBoxes []pdf.SignatureBox `json:"sig_boxes"`
 	// NotifyEmail is the drafter's address. It is on the form and in the spec
 	// JSON, because the two paths that create an envelope (a raw POST and the
 	// CLI, which packs its flags into spec) would otherwise disagree about
@@ -176,6 +181,7 @@ func (s *server) createAndAnswer(w http.ResponseWriter, r *http.Request, actor s
 		LinkBase:    s.cfg.PublicURL,
 		ExpiresIn:   linkTTL(s.cfg, body.ExpiresIn),
 		NotifyEmail: body.NotifyEmail,
+		SigBoxes:    body.SigBoxes,
 	}
 	req.Fill = body.Fill
 
