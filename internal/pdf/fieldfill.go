@@ -379,8 +379,111 @@ func FillDoc(doc *model.Document, schemaFields []schema.Field, values map[string
 		EnsureFieldAppearances(pages, annotPage, fi, schemaField, value)
 	}
 
-	doc.Catalog.AcroForm.NeedAppearances = false
+	// A value can sit in a field without ever having been part of this fill: a
+	// box an operator drew carries its own default value, and a template ships
+	// values of its own. Neither reaches the loop above, because neither was
+	// asked for here. Clearing /NeedAppearances below takes the viewer's own
+	// drawing away from them, and a widget with a /V and no /AP is a box that
+	// shows nothing — which is exactly the complaint: the drawn field displays
+	// in the designer, where pdf.js builds the appearance itself, and is blank
+	// in the document the parties are sent.
+	//
+	// So bake an appearance for every field that already has a widget, holds a
+	// value, and has nothing drawn. Fields with no widget are left alone: they
+	// are invisible by definition, and inventing a rectangle for them would put
+	// a box on a page nobody asked for.
+	for _, name := range sortedNames(flat) {
+		fi := flat[name]
+		if fi.Field == nil || !fieldNeedsAppearance(fi.Field) {
+			continue
+		}
+		value := renderValue(flat, name)
+		if value == "" || value == "Off" {
+			continue
+		}
+		schemaField, ok := byName[name]
+		if !ok {
+			schemaField = schema.Field{Name: name, Type: schemaTypeOf(fi), DefaultAppearance: fi.Merged.DA}
+		}
+		EnsureFieldAppearances(pages, annotPage, fi, schemaField, value)
+	}
+
+	// Only claim the appearances are complete if they are. A field left without
+	// one is better handed to the viewer than written as an empty box.
+	doc.Catalog.AcroForm.NeedAppearances = !appearancesComplete(flat)
 	return applied, notes, nil
+}
+
+// fieldNeedsAppearance reports whether a field has a widget that would render
+// blank: it has a widget, so it is on a page, and that widget carries no
+// appearance stream for the normal appearance.
+func fieldNeedsAppearance(f *model.FormFieldDict) bool {
+	for _, w := range f.Widgets {
+		if w.AnnotationDict == nil {
+			continue
+		}
+		if w.AP == nil || len(w.AP.N) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// appearancesComplete reports whether no field holding a value is left without
+// an appearance to draw. Unfilled fields are not counted — an empty box is
+// meant to look empty.
+func appearancesComplete(flat map[string]model.FormFieldInherited) bool {
+	for name, fi := range flat {
+		if fi.Field == nil || !fieldNeedsAppearance(fi.Field) {
+			continue
+		}
+		switch renderValue(flat, name) {
+		case "", "Off":
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// schemaTypeOf describes a field the fill spec never mentioned, which is the
+// case for a value that came with the document rather than with the request.
+// The type decides how the appearance is painted: a check box gets a tick, a
+// text field gets glyphs.
+func schemaTypeOf(fi model.FormFieldInherited) string {
+	switch ft := fi.Merged.FT.(type) {
+	case model.FormFieldText:
+		return schema.TypeText
+	case model.FormFieldButton:
+		switch {
+		case fi.Merged.Ff&model.Pushbutton != 0:
+			return schema.TypePushButton
+		case fi.Merged.Ff&model.Radio != 0:
+			return schema.TypeRadio
+		default:
+			return schema.TypeCheckbox
+		}
+	case model.FormFieldChoice:
+		if fi.Merged.Ff&model.Combo != 0 {
+			return schema.TypeCombo
+		}
+		_ = ft
+		return schema.TypeChoice
+	}
+	return schema.TypeText
+}
+
+// sortedNames keeps the appearance pass deterministic: the map order of a Go
+// map would otherwise decide which field gets which rectangle when several
+// need one.
+func sortedNames(flat map[string]model.FormFieldInherited) []string {
+	out := make([]string, 0, len(flat))
+	for n := range flat {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func renderValue(flat map[string]model.FormFieldInherited, name string) string {
