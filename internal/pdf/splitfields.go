@@ -157,7 +157,7 @@ func splitByPage(f *model.FormFieldDict, prefix, qualified string, pages []int,
 	source := *f
 	source.Kids = append([]*model.FormFieldDict(nil), f.Kids...)
 
-	*f = *restrictSubtree(&source, pages[0], annotPage)
+	restrictInto(f, &source, pages[0], annotPage)
 
 	var out []FieldRename
 	for _, p := range pages[1:] {
@@ -173,6 +173,41 @@ func splitByPage(f *model.FormFieldDict, prefix, qualified string, pages []int,
 		out = append(out, FieldRename{From: qualified, To: qualifiedName(prefix, partial), Page: p})
 	}
 	return out
+}
+
+// restrictInto narrows f in place down to the widgets sitting on page.
+//
+// It writes through f instead of handing back a copy, and that is the whole
+// reason it exists: a copy leaves the children it hangs under f pointing at the
+// copy, and the copy is a struct nobody writes out. The writer looks the parent
+// field up in its reference cache, finds nothing, and emits `/Parent 0 0 R` —
+// object 0 does not exist, so a reader resolves the parent to nothing and the
+// widget loses the /T and /FT it inherits. pdf.js then draws a box on the page
+// with no field behind it: nothing to type into, and nothing for the Designer to
+// overlay a marker on. Narrowing in place keeps the children aimed at the field
+// that is actually registered in the tree.
+func restrictInto(f *model.FormFieldDict, src *model.FormFieldDict, page int, annotPage map[*model.AnnotationDict]int) {
+	var widgets []model.FormFieldWidget
+	for _, w := range src.Widgets {
+		if w.AnnotationDict == nil {
+			continue
+		}
+		if p, ok := annotPage[w.AnnotationDict]; ok && p == page {
+			widgets = append(widgets, w)
+		}
+	}
+	var kids []*model.FormFieldDict
+	for _, k := range src.Kids {
+		r := restrictSubtree(k, page, annotPage)
+		if countWidgets(r) == 0 {
+			continue
+		}
+		r.Parent = f
+		kids = append(kids, r)
+	}
+	*f = *src
+	f.Widgets = widgets
+	f.Kids = kids
 }
 
 // restrictSubtree returns a copy of the subtree holding only the widgets that sit
@@ -253,6 +288,7 @@ func SplitSharedBytes(data []byte) ([]byte, []FieldRename, error) {
 		// old one.
 		return data, nil, nil
 	}
+	flattenInheritance(&doc)
 	var out bytes.Buffer
 	if err := doc.Write(&out, nil); err != nil {
 		return nil, nil, fmt.Errorf("pdf: write split document: %w", err)

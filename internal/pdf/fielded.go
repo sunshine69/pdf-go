@@ -116,6 +116,11 @@ func Fielded(data []byte, fields []DrawnField) ([]byte, error) {
 	}
 	doc.Catalog.AcroForm = acro
 
+	// The document's own fields travel along with the drawn ones, and a widget
+	// that was inheriting its name or type from a parent group loses both the
+	// moment it is written as a merged annotation. See flattenInheritance.
+	flattenInheritance(&doc)
+
 	var out bytes.Buffer
 	if err := doc.Write(&out, nil); err != nil {
 		return nil, fmt.Errorf("pdf: write fielded: %w", err)

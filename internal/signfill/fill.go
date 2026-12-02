@@ -173,6 +173,13 @@ func Fill(in []byte, spec schema.FillSpec, o Options) (report.FillReport, []byte
 		})
 	}
 
+	// Before the bytes leave this process: a widget that was inheriting its name,
+	// type or font from a parent group cannot keep doing so in a document this
+	// writer produces, because it writes annotations before it numbers fields. What
+	// a signer typed would vanish from the copy everyone else opens. See
+	// pdf.FlattenForWrite.
+	pdf.FlattenForWrite(doc)
+
 	var out bytes.Buffer
 	if err := doc.Write(&out, nil); err != nil {
 		return rep, nil, fmt.Errorf("signfill: write: %w", err)

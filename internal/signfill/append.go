@@ -158,6 +158,10 @@ func Append(in []byte, text string, o AppendOptions) (report.AppendReport, []byt
 		rep.Warnings = append(rep.Warnings, charsetWarnings)
 	}
 
+	// Rewriting the whole document, so the same inheritance rule applies to the
+	// form already in it. See pdf.FlattenForWrite.
+	pdf.FlattenForWrite(doc)
+
 	var out bytes.Buffer
 	if err := doc.Write(&out, nil); err != nil {
 		return rep, nil, fmt.Errorf("signfill: write: %w", err)
