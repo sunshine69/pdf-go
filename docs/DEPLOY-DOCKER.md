@@ -38,6 +38,44 @@ runtime image is Alpine plus `ca-certificates` and `sqlite`. The CA bundle
 matters: signing calls the timestamp authority over HTTPS, and without the
 bundle the chain cannot be verified and signatures land undated.
 
+### 1a. The test stage, and the front end
+
+The apps have no build step — `web/embed.go` compiles `web/admin` and `web/spa`
+into the binary with `go:embed` — so there is nothing to "build" for the front
+end. What there *is* to check is the embedding, and that is what the container is
+for: a stage that copies `web/` wrong, or an asset the binary then cannot serve,
+only shows up here.
+
+```sh
+docker build --target test -t signsrv:test-check -f deploy/Dockerfile .
+docker run --rm signsrv:test-check            # go test ./... + the browser suites
+sh scripts/test-stack.sh test                 # the same, through compose
+```
+
+The `test` stage builds the same `build` stage the binaries come from, adds Node,
+and runs `go test ./...`, `node --test test/spa/*.test.mjs` and
+`node --check web/admin/app.js`. Node is in that stage and nowhere else:
+`web/admin/designer_test.go` — the designer's drag-to-box-to-PDF-points geometry —
+skips itself without it, so a stage without Node would report green having not
+run the designer at all.
+
+Two details that are not incidental:
+
+- **It runs as a user, not root.** `config.go` warns "running as root: run
+  signsrv as the signsrv user", and two tests assert a loopback configuration
+  carries no warnings. As root the stage fails those, correctly, for a condition
+  the deployment never has. The runtime image also runs as a user.
+- **`--target test` never runs the runtime stage**, so a test failure cannot
+  produce a deployable image, and `up -d` cannot start it (compose keeps it
+  behind a `check` profile).
+
+`.dockerignore` is the other half. Without it the build context carries `tmp/`
+(400 MB of throwaway instances, signed documents, and live bearer tokens), plus
+`var/` and `run/` with a keystore and a JWT signing key, across the socket to the
+daemon on every build. None of it reaches the image — the Dockerfile copies
+`cmd/`, `internal/`, `web/` and `testdata/` by name — but a context that contains
+secrets should not be a thing you have to remember.
+
 ---
 
 ## 2. First run

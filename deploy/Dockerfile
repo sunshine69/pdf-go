@@ -40,6 +40,61 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags "-s -w" -o /signsrv-utils ./cmd/signsrv-utils
 
+# The test stage: the same tree the binaries were built from, and every suite the
+# repository has — Go, then the browser suites that need Node.
+#
+#   docker build --target test -t signsrv:test-check -f deploy/Dockerfile .
+#   docker run --rm signsrv:test-check
+#
+# The front end is part of what gets checked, and not only because web/ is copied
+# into the build. There is no front-end build step: the apps are plain
+# JavaScript compiled into the binary by `go:embed` in web/embed.go. So the thing
+# worth proving in the container is that the embedding happened, and
+# cmd/signsrv/signsrv_test.go asks the server for /assets/admin/app.js and
+# /assets/spa/app.js and insists on 200, while web/embed_test.go insists the
+# embedded apps hold no Go sources. Both run here, against the image's own tree,
+# which is the only place a missing COPY can be caught before a deploy.
+#
+# Node is installed here and nowhere else. web/admin/designer_test.go skips
+# itself without it, and that test file is the designer's geometry — the drag on
+# the screen to the box in the PDF — so a stage without Node would quietly
+# report green having not run it. The runtime image stays Node-free.
+FROM build AS test
+
+RUN apk add --no-cache nodejs
+
+COPY testdata/ testdata/
+COPY test/ test/
+
+# As a non-root user, deliberately.
+#
+# `build` runs as root, and running the suite as root fails two tests that are
+# right to fail: config.go warns "running as root: run signsrv as the signsrv
+# user", and TestCheckConfigQuietOnLoopbackListener / TestServeQuietOnLoopbackConfig
+# assert a loopback configuration produces no warnings at all. Under root the
+# stage would report a failure the deployment cannot have, and the tempting fix —
+# relaxing the tests — would remove a warning that exists because the service
+# writes a keystore. Running as a user is what the runtime image does, so it is
+# what the test image does.
+#
+# The caches move to a world-writable directory: GOMODCACHE is already populated
+# by `go mod download` in `build` and needs no writes, but GOCACHE does, and
+# root's cache is not readable-and-writable here.
+RUN apk add --no-cache nodejs && adduser -D -H -u 10002 tester && mkdir -p /tmp/gocache && chmod 777 /tmp/gocache && chmod -R a+rwX /src
+
+ENV HOME=/tmp GOCACHE=/tmp/gocache
+USER tester
+
+RUN go test ./...
+RUN node --test 'test/spa/*.test.mjs'
+RUN node --check web/admin/app.js
+
+# The suites above ran at build time and cached their result. This entrypoint
+# runs them again when the image is started, so `docker run --rm signsrv:test-check`
+# and `docker compose run --rm test` report a verdict rather than exiting with
+# nothing to say — which is what a check stage is for.
+ENTRYPOINT ["/bin/sh", "-eu", "-c", "cd /src && go test ./... && node --test 'test/spa/*.test.mjs' && node --check web/admin/app.js"]
+
 FROM alpine:3.21
 
 # ca-certificates is for the timestamp authority. The signing path calls the TSA

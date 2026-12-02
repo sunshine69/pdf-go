@@ -100,5 +100,30 @@ services:
     volumes:
       - signsrv-test-data:/var/lib/signsrv
 
+  # The suites, against the tree the image above was built from.
+  #
+  #   docker compose -f deploy/docker-compose.test.yml run --rm test
+  #
+  # A `profile`, so `up` does not start it and the test instance's lifecycle is
+  # unchanged — this is a one-shot check, not a service. It builds the same
+  # Dockerfile with `target: test`, which runs `go test ./...` plus the browser
+  # suites, including the front end: web/admin's designer geometry needs Node and
+  # installs it, and cmd/signsrv asserts the embedded app.js is served.
+  #
+  # Useful precisely because the container is not the host: a build that copies
+  # web/ without something the embedding needs, or an asset the binary then
+  # cannot serve, only shows up here.
+  test:
+    image: signsrv:test-check
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: test
+    profiles: ["check"]
+    # No volumes, no ports, no env: the suites build their own throwaway
+    # instances in a temp directory and reach nothing outside the container.
+    stdin_open: false
+    tty: false
+
 volumes:
   signsrv-test-data:

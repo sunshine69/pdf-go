@@ -4,6 +4,7 @@
 #
 #   scripts/test-stack.sh up        build, start, health check, print the IP diagnostic
 #   scripts/test-stack.sh check     health + IP diagnostic, no restart
+#   scripts/test-stack.sh test      every suite in the container, including the front end
 #   scripts/test-stack.sh ip        the IP diagnostic alone
 #   scripts/test-stack.sh logs      the access log lines that carry an ip
 #   scripts/test-stack.sh down      stop (keeps the data volume)
@@ -174,6 +175,16 @@ case "$cmd" in
     check)
         health; ip_probe; show_state
         ;;
+    test)
+        # Every suite, against the tree this image was built from — including the
+        # front end, which has no build step and is compiled into the binary by
+        # go:embed. Run in the container so the check is of the image, not of the
+        # host: web/admin's designer geometry needs Node, and cmd/signsrv proves
+        # the embedded app.js is served. `up` stays untouched: this is a one-shot,
+        # behind a compose profile, and starts no service.
+        say "suites in the container"
+        dc --profile check run --rm test
+        ;;
     ip)
         ip_probe
         ;;
@@ -190,6 +201,6 @@ case "$cmd" in
         exec "$0" up
         ;;
     *)
-        fail "usage: $0 [up|check|ip|logs|down|reset]"
+        fail "usage: $0 [up|check|test|ip|logs|down|reset]"
         ;;
 esac

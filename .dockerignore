@@ -1,0 +1,38 @@
+# What the image build does not need.
+#
+# `docker build -f deploy/Dockerfile .` tars the whole repository and sends it to
+# the daemon before the Dockerfile runs a single line. Without this file that
+# tarball carries a developer's scratch state: tmp/ alone is 400 MB of throwaway
+# instances, signed documents, database files and live bearer tokens, and var/ and
+# run/ hold a keystore and a JWT signing key. None of it reaches the image — the
+# Dockerfile copies cmd/, internal/, web/ and testdata/ explicitly — but all of it
+# crosses the socket on every build, and a build context that contains secrets is
+# a context you should not have to think about.
+#
+# .git is the largest single item after tmp/. The Dockerfile pins dependencies
+# from go.mod and go.sum, so history is not needed to build.
+
+.git
+.gitignore
+.aig
+.aig_history_lines
+.aigdotenv
+.env
+.env.*
+tmp/
+run/
+var/
+bin/
+dist/
+coverage.out
+
+# test/ and testdata/ stay IN the context: the `test` target of the Dockerfile
+# runs the Go suites and the browser suites against them. node_modules does not —
+# there is no JS build, and nothing here needs one.
+node_modules
+
+# Documentation and deployment shape: read by a human or by compose, never by the
+# build. deploy/ itself stays in the context because docker-compose resolves
+# `dockerfile: deploy/Dockerfile` from it.
+docs/
+*.md

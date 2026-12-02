@@ -70,6 +70,11 @@ func TestStaticRoutes(t *testing.T) {
 		"/nope":                     http.StatusNotFound,
 		"/assets/spa/../app.js":     http.StatusNotFound,
 		"/assets/spa/%2e%2e/app.js": http.StatusNotFound,
+		// The apps' directories hold their own Go tests, and the embed takes a
+		// directory wholesale. Serving one is a source leak from a binary whose
+		// only job is to hand the browser a page.
+		"/assets/admin/designer_test.go": http.StatusNotFound,
+		"/assets/spa/spa_test.go":        http.StatusNotFound,
 	}
 	for path, code := range want {
 		got, _ := status(t, ts, path)

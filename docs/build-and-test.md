@@ -55,12 +55,13 @@ go test -count=1 ./cmd/pdf-go ./cmd/signsrv \
 - The acceptance run carries `//go:build e2e`, so `go test ./...` never compiles
   it. It is a program that drives real processes, not a test in the suite.
 
-Current state: **all 11 tested packages pass.** Test counts, by package:
-`cmd/signsrv` 70, `internal/signflow` 48, `internal/signauth` 41,
-`internal/signstore` 32, `internal/signfill` 11, `web/spa` 11, `web/admin` 11,
-`internal/signmail` 7, `internal/signpdf` 7, `cmd/pdf-go` 7. Total 220.
+The list above is shorter than the repository now. **`go test ./...` is the
+honest command** — it is what the container's test stage runs — and it picks up
+what the list omits: `internal/pdf` (33 tests, including the split of a field
+reused on two pages), `web` (2, that the embedded apps carry no Go sources), and
+the rest. `web/admin` has grown to 46 with the designer's geometry.
 
-`internal/pdf`, `internal/report`, `internal/schema` and `internal/logos` have
+`internal/report`, `internal/schema` and `internal/logos` have
 **no package-level tests** — they are exercised through the CLI, the fill layer
 and the signing tests. That is a coverage gap; see *TODO ledger* at the end.
 
