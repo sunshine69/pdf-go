@@ -2,9 +2,11 @@ package signflow
 
 import (
 	"context"
+	"sort"
 	"testing"
 
 	"github.com/sunshine69/pdf-go/internal/pdf"
+	"github.com/sunshine69/pdf-go/internal/signpdf"
 )
 
 // One drawn area per party, signed into.
@@ -221,7 +223,31 @@ func TestNothingDrawnKeepsTheDefaultColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the signed document: %v", err)
 	}
-	if len(stampRects(t, data, map[string]bool{})) < 3 {
-		t.Fatal("fewer than three signature widgets on the signed document")
+	stamps := [][4]float64{}
+	for _, rects := range stampRects(t, data, map[string]bool{}) {
+		for _, r := range rects {
+			// The template this test starts from carries a signature field of
+			// its own whose rectangle is empty: nothing was stamped in it, so it
+			// is not one of the service's placements.
+			if r[2] > r[0] && r[3] > r[1] {
+				stamps = append(stamps, r)
+			}
+		}
+	}
+	// The names of the stamped fields are synthetic, so the map's order is not
+	// the signing order. Sorting by the bottom edge puts them back in it.
+	sort.Slice(stamps, func(i, j int) bool { return stamps[i][1] < stamps[j][1] })
+	if len(stamps) != 3 {
+		t.Fatalf("%d stamped signature boxes, want 3", len(stamps))
+	}
+	// The default column, measured on the bytes: one box per party up the
+	// bottom-left of page 1, at the appearance size the service has always used.
+	for i, r := range stamps {
+		want := [4]float64{signpdf.WidgetX, signpdf.WidgetY + float64(i)*signpdf.WidgetStride,
+			signpdf.WidgetX + signpdf.AppearanceWidth,
+			signpdf.WidgetY + float64(i)*signpdf.WidgetStride + signpdf.AppearanceHeight}
+		if r != want {
+			t.Errorf("stamp %d is at %v, want the default column at %v", i, r, want)
+		}
 	}
 }

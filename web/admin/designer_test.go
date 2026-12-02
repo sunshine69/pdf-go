@@ -434,6 +434,44 @@ func TestDesignerTakesThePageCountFromTheRenderer(t *testing.T) {
 // field and the party matched to its name signs inside it. Checkbox and date are
 // still rectangles the store would hold and the writer would silently turn into
 // a text box, so they stay refused.
+// A party with no signature box signs in the default column on page 1, and an
+// unused box stays an empty field on the signed document. Neither is visible on
+// the screen where they were drawn — the page looks like a form with boxes on it
+// either way — so the count line says which of the two the operator has made.
+//
+// Nothing drawn is said too: that is the ordinary case, and it is the one an
+// operator reaches without thinking after drawing only text boxes.
+//
+// It counts rather than matches names on purpose. The matcher's name rules are
+// its own (internal/pdf/sigboxes.go) and a second copy of them here would drift;
+// how many boxes go round is the smaller of the two lists, because each box is
+// used once, and that is all the warning needs.
+func TestDesignerWarnsWhenBoxesAndPartiesDoNotLineUp(t *testing.T) {
+	b := string(mustRead(t, "app.js"))
+	for _, want := range []string{
+		"function designerSigBoxNote()",
+		`Math.min(boxes.length, parties.length)`,
+		"have no box of their own and ",
+		`"sign in the default column on page 1"`,
+		"No signature box drawn, so",
+		"nobody signs in",
+	} {
+		if !strings.Contains(b, want) {
+			t.Errorf("app.js no longer contains %q", want)
+		}
+	}
+	// The line is recomputed when a party is added, typed into, or removed —
+	// otherwise it reports what was true when the last box was drawn.
+	for _, want := range []string{
+		"n.addEventListener(\"input\", updateDesignerFieldCount)",
+		"updateDesignerFieldCount();",
+	} {
+		if !strings.Contains(b, want) {
+			t.Errorf("app.js no longer contains %q", want)
+		}
+	}
+}
+
 func TestDesignerRefusesUnsupportedKindsInsteadOfHidingThem(t *testing.T) {
 	b := string(mustRead(t, "app.js"))
 	for _, want := range []string{

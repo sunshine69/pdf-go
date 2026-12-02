@@ -3270,7 +3270,42 @@ function updateDesignerFieldCount() {
       " already in this document — type in them on the page");
   }
   parts.push(designerBoxes.length + " box" + (designerBoxes.length === 1 ? "" : "es") + " drawn");
+  const sigNote = designerSigBoxNote();
+  if (sigNote) parts.push(sigNote);
   designerCountLine.textContent = parts.join(". ");
+}
+
+// What the drawn signature areas mean for the parties in the dispatch form.
+//
+// The server matches a party to a box by name first and then in reading order,
+// using each box once — internal/pdf/sigboxes.go. Two outcomes are easy to draw
+// by accident and invisible afterwards: a box nobody signs in stays an empty
+// field on the signed document, and a party with no box signs in the default
+// column at the bottom-left of page 1. Both look correct on screen. The same
+// arithmetic as the matcher, kept to the two counts rather than the name rules.
+function designerSigBoxNote() {
+  const boxes = designerBoxes.filter((b) => b.kind === "signature");
+  const parties = designerPartyRows.filter((p) => p.name.value.trim() || p.email.value.trim());
+  if (!parties.length) return "";
+  const column = "sign in the default column on page 1";
+  if (!boxes.length) {
+    return "No signature box drawn, so " + parties.length +
+      (parties.length === 1 ? " party " : " parties ") + column;
+  }
+  // Name matching decides *which* box a party gets; how many boxes go round is
+  // just the smaller of the two lists, since each box is used once.
+  const taken = Math.min(boxes.length, parties.length);
+  const spare = boxes.length - taken;
+  const homeless = parties.length - taken;
+  const bits = [];
+  if (homeless > 0) {
+    bits.push(homeless + " part" + (homeless === 1 ? "y " : "ies ") +
+      "have no box of their own and " + column);
+  }
+  if (spare > 0) {
+    bits.push(spare + " signature box" + (spare === 1 ? "" : "es") + " nobody signs in");
+  }
+  return bits.join("; ");
 }
 
 // The page's typed values, keyed by the qualified field name the fill spec uses.
@@ -3567,6 +3602,10 @@ function designerDispatchCard(main) {
   addDesignerParty(parties, "Ann Example", "ann@example.com");
   addDesignerParty(parties, "Ben Example", "ben@example.com");
   box.appendChild(button("Add party", "", () => addDesignerParty(parties, "", "")));
+  // Parties and signature boxes are matched to each other at dispatch, so the
+  // count line has to follow the party rows too — otherwise it says what was
+  // true when the last box was drawn.
+  updateDesignerFieldCount();
 
   box.appendChild(button("Send for signature", "primary", () => {
     confirmRun("Create the envelope and invite the parties?", () => {
@@ -3587,10 +3626,16 @@ function addDesignerParty(host, name, email) {
   e.type = "email";
   e.setAttribute("aria-label", "Party email");
   const entry = { row: row, name: n, email: e };
+  // Typed name and typed email both decide whether this row is a party at all,
+  // and the count line is the operator's only sight of how many of them have a
+  // signature box.
+  n.addEventListener("input", updateDesignerFieldCount);
+  e.addEventListener("input", updateDesignerFieldCount);
   const rm = button("−", "", () => {
     const i = designerPartyRows.indexOf(entry);
     if (i >= 0) designerPartyRows.splice(i, 1);
     row.parentNode.removeChild(row);
+    updateDesignerFieldCount();
   });
   rm.setAttribute("aria-label", "Remove this party");
   designerPartyRows.push(entry);
