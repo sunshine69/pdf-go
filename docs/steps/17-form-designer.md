@@ -813,16 +813,21 @@ should be a library at all — was raised by this step and deliberately left ope
       `TestAPartyWithNoBoxOfTheirOwnDoesNotShareOne` — each party's stamp measured
       against its own drawn rect, and every rect holding at most one stamp). Still
       worth proving in a browser, since the code proves the rect and not the ink.
-- [ ] a signature box drawn at a given size **signs at that size**, proven by
-      measuring the stamp on the downloaded PDF against the rect drawn on screen
-      (there is no column to lose it from: `envelopes` has had `widget_field`,
-      `widget_page`, `widget_x`, `widget_y` since v7 and all four are read by
-      `widgetOf`, but **no width or height exists anywhere** — not in the schema,
-      not in `signflow.Widget`, which is `{Field, Page, X, Y}`. `signpdf.Widget`
-      has `W, H` and defaults them to 220x80, so every signature today lands at
-      220x80 however it was drawn. §9 step 0 adds the columns and the thread; a
-      test at the batch layer, not only at create, because create only echoes what
-      it was given — §6, §11 q6)
+- [x] **nothing drawn**: every party's `sig_field` is empty, so the batch keeps
+      the envelope's widget and stacks parties down a column — page 1, 220x80pt,
+      20pt from the bottom, one 80pt stride apart (`TestNothingDrawnKeepsTheDefaultColumn`
+      measures the column, not just its widget count). The designer states this
+      rather than leaving it inferred.
+- [x] a **drawn signature box** signs at the size it was drawn: `boxWidget` takes
+      width and height from the field's own rectangle on the filled page, so the
+      ink is measured against the rect and not against a default —
+      `TestEachPartySignsInTheBoxDrawnForThem` asserts the stamp's rect.
+- [ ] an **envelope widget** drawn as the default signing area (nothing named per
+      party) still signs at 220x80 however it was set. The thread exists end to
+      end — `widget_w`/`widget_h` since v10, `signflow.Widget{W,H}`, and `widgetOf`
+      reads both — but the designer sends no widget at all, so the columns are
+      always NULL and the service default applies. Worth closing only if an
+      operator is given a way to draw that default.
 - [ ] nothing is stored that the PDF already says: no column holds a value that
       the filled document carries, and no layout row is needed once an envelope
       exists. The grep is the check — `grep -rn 'fill_spec\|fill_json'
