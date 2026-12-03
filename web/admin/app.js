@@ -2340,6 +2340,7 @@ let designerPartyRows = [];
 let designerPages = []; // page shells, indexed by page-1
 let designerStage = null; // the three columns, rebuilt on each visit
 let designerIdent = null; // the "N page(s)" span, filled in once pdf.js answers
+let designerNumPages = 0; // what pdf.js reported; 0 until it answers
 let designerCountLine = null; // "N fields already in this document", filled as pages draw
 let designerSaveBtn = null; // the Save drawing button, offered whether or not anything changed
 let designerDirty = null; // "3 unsaved box(es)" beside it
@@ -2404,6 +2405,7 @@ async function showDesigner() {
   designerStage = null;
   designerList = null;
   designerPages = [];
+  designerNumPages = 0;
   // The observer belongs to the column of the view being replaced. Disconnecting
   // it here is what stops a resize from re-rendering pages into a document that
   // is no longer on screen.
@@ -2612,6 +2614,7 @@ function renderDesignerStage() {
   dzClear(canvasCol);
   dzClear(tools);
   designerPages = [];
+  designerNumPages = 0;
 
   // The sha is how this drawing is found again, so it is on screen and one click
   // from the clipboard, not only in a response nobody reads. The page count is a
@@ -2994,6 +2997,8 @@ async function drawDesignerPages() {
   if (!host || !host.parentNode) return; // the view was replaced while parsing
   dzClear(host);
   if (designerIdent) designerIdent.textContent = doc.numPages + " page(s)";
+  designerNumPages = doc.numPages;
+  updateDesignerFieldCount();
   const count = Math.min(doc.numPages, PDFJS_MAX_PAGES);
   for (let i = 0; i < count; i++) {
     const pdfPage = await doc.getPage(i + 1);
@@ -3281,13 +3286,19 @@ function updateDesignerFieldCount() {
 // using each box once — internal/pdf/sigboxes.go. Two outcomes are easy to draw
 // by accident and invisible afterwards: a box nobody signs in stays an empty
 // field on the signed document, and a party with no box signs in the default
-// column at the bottom-left of page 1. Both look correct on screen. The same
-// arithmetic as the matcher, kept to the two counts rather than the name rules.
+// column at the bottom-left of the document's last page. Both look correct on
+// screen. The same arithmetic as the matcher, kept to the two counts rather
+// than the name rules.
 function designerSigBoxNote() {
   const boxes = designerBoxes.filter((b) => b.kind === "signature");
   const parties = designerPartyRows.filter((p) => p.name.value.trim() || p.email.value.trim());
   if (!parties.length) return "";
-  const column = "sign in the default column on page 1";
+  // The last page, named by number where pdf.js has answered. It is where a
+  // document asks for signatures, so it is where a signing nobody positioned
+  // goes; page 1 was a constant, not a decision, and on a five page order it
+  // put the ink below the terms and above the names.
+  const last = designerNumPages > 1 ? "the last page (" + designerNumPages + ")" : "page 1";
+  const column = "sign in the default column at the bottom-left of " + last;
   if (!boxes.length) {
     return "No signature box drawn, so " + parties.length +
       (parties.length === 1 ? " party " : " parties ") + column;

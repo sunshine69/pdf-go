@@ -1,6 +1,10 @@
 package signpdf
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // The page a signature lands on.
 //
@@ -105,9 +109,83 @@ func TestPartyWidgetAnchorsOnlyTheFirstPartyToAField(t *testing.T) {
 }
 
 func TestPartyWidgetNormalisesAJunkPage(t *testing.T) {
-	for _, page := range []int{0, -1, -40} {
+	// -1 is not junk: it is LastPage, resolved against the document by
+	// placement. Everything else below the first page has no meaning and is
+	// pulled back to page 1 rather than erroring a signing session.
+	for _, page := range []int{0, -2, -40} {
 		if got := PartyWidget(Widget{Page: page}, 0).Page; got != 1 {
 			t.Errorf("page %d normalised to %d, want 1", page, got)
+		}
+	}
+}
+
+func TestLastPageSurvivesTheStackUntilPlacement(t *testing.T) {
+	// The sentinel has to reach placement intact: PartyWidget and normalizeWidget
+	// both run before the document is in hand, and either of them converting it
+	// to page 1 would put every default signature back where it started.
+	for i := 0; i < 3; i++ {
+		w := PartyWidget(Widget{Page: LastPage}, i)
+		if w.Page != LastPage {
+			t.Errorf("party %d page = %d, want the sentinel kept for placement", i, w.Page)
+		}
+		// The stack itself is unchanged; only the page moved.
+		if w.X != WidgetX || w.Y != WidgetY+float64(i)*WidgetStride {
+			t.Errorf("party %d box = (%v,%v), want the default column", i, w.X, w.Y)
+		}
+		if got := normalizeWidget(w); got.Page != LastPage {
+			t.Errorf("normalise turned the sentinel into page %d", got.Page)
+		}
+	}
+}
+
+// multiPagePDF is a document with more than one page, so that "the last page"
+// is a different answer from "page 1". sample1.pdf has two pages, which would
+// let a bug that resolved LastPage to 2 pass for the wrong reason on a longer
+// document; this fixture has five.
+func multiPagePDF(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sample4.pdf"))
+	if err != nil {
+		t.Fatalf("testdata/sample4.pdf: %v", err)
+	}
+	return data
+}
+
+func TestPlacementResolvesLastPageAgainstTheDocument(t *testing.T) {
+	doc, err := openForTest(multiPagePDF(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	n := doc.Reader().NumPage()
+	if n < 2 {
+		t.Fatalf("the fixture has %d page(s); this test needs two", n)
+	}
+	_, _, got, err := placement(doc, Widget{Page: LastPage})
+	if err != nil {
+		t.Fatalf("placement: %v", err)
+	}
+	if got.Page != n {
+		t.Errorf("LastPage resolved to page %d, want %d", got.Page, n)
+	}
+	// A named page is not touched by the resolution.
+	for _, page := range []int{1, n} {
+		_, _, w, err := placement(doc, Widget{Page: page})
+		if err != nil {
+			t.Fatalf("page %d: %v", page, err)
+		}
+		if w.Page != page {
+			t.Errorf("page %d became %d", page, w.Page)
+		}
+	}
+	// And the stack that starts on the last page stays on it: the offset moves
+	// rows within a page, never onto another one.
+	for i := 0; i < 3; i++ {
+		_, _, w, err := placement(doc, PartyWidget(Widget{Page: LastPage}, i))
+		if err != nil {
+			t.Fatalf("party %d: %v", i, err)
+		}
+		if w.Page != n {
+			t.Errorf("party %d landed on page %d, want the last page %d", i, w.Page, n)
 		}
 	}
 }

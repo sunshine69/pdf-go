@@ -814,10 +814,11 @@ should be a library at all — was raised by this step and deliberately left ope
       against its own drawn rect, and every rect holding at most one stamp). Still
       worth proving in a browser, since the code proves the rect and not the ink.
 - [x] **nothing drawn**: every party's `sig_field` is empty, so the batch keeps
-      the envelope's widget and stacks parties down a column — page 1, 220x80pt,
-      20pt from the bottom, one 80pt stride apart (`TestNothingDrawnKeepsTheDefaultColumn`
-      measures the column, not just its widget count). The designer states this
-      rather than leaving it inferred.
+      the envelope's widget and stacks parties down a column at the bottom-left
+      of the LAST page: 220x80pt at (60,60), one 90pt stride upward per party
+      (`TestNothingDrawnKeepsTheDefaultColumn` measures the column, not just its
+      widget count; `TestNothingDrawnSignsOnTheLastPage` measures the page). The
+      designer states both rather than leaving them inferred.
 - [x] a **drawn signature box** signs at the size it was drawn: `boxWidget` takes
       width and height from the field's own rectangle on the filled page, so the
       ink is measured against the rect and not against a default —

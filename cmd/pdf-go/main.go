@@ -694,13 +694,19 @@ SIGNATURE POSITION
                           stack offset would walk them off the field. The box
                           inherits that field's font and colour from its /DA.
   2. --widget-page N      the whole stack on page N, at the default corner.
+                          Omit it and the stack goes on the LAST page of the
+                          document — where a form asks for signatures.
   3. --widget-x X --widget-y Y
                           the first party's box at (X,Y), lower-left corner,
-                          page 1 (add --widget-page to move pages). Each
+                          page 1 unless --widget-page says otherwise. A box
+                          you positioned is never moved: only a widget that
+                          named nothing falls to the document's end. Each
                           further party sits 90 points ABOVE.
-  4. nothing at all       page 1, box at X=60 Y=60. Legal, and almost never
-                          what you meant: a signature in the bottom-left corner
-                          of page 1, on top of whatever else is down there.
+  4. nothing at all       the LAST page of the document, box at X=60 Y=60. This
+                          is the default: a document asks for signatures at its
+                          end, and the batch resolves it against the bytes it
+                          signs, so a --fill that changes the page count is
+                          accounted for.
 
   Combine 1 with 2/3 only to move parties 2+ about; the field wins for party 1.
 

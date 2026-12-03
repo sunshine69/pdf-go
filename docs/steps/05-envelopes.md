@@ -129,7 +129,11 @@ anchors to a signature field the document carries. The create validates it
 against the *certified* document — a page past the end, or a field name that is
 not in the template, is a 400 at create, not a signature in the wrong place
 hours later. An empty `widget` means the service chooses, and chooses the default
-column on page 1.
+column at the bottom-left of the **last page** — a document asks for signatures
+at its end, and the batch resolves that against the bytes it signs, so a fill
+that changes the page count is accounted for. A widget that named a coordinate
+but no page is a positioned box and keeps page 1; only a widget that named
+nothing at all falls to the end.
 
 Nothing is auto-detected — no scan for a "Sign here" rule, no inferred page. Two
 details the shape of the object does not tell you:

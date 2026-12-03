@@ -678,13 +678,27 @@ func partyWidget(base signpdf.Widget, index int) signpdf.Widget {
 
 // widgetOf turns the envelope's stored placement back into a widget. The
 // columns are NULL when the drafter named nothing, which scans as the zero
-// value, which is exactly what signpdf reads as "choose for me" — so an
-// envelope created before there were widget columns, and one created without a
-// widget, both land on the default stack.
+// value — and the zero value is turned into the document's last page here,
+// because that is where a signature belongs when nobody said otherwise. See
+// signpdf.LastPage for why page 1 stopped being the answer.
+//
+// A field anchor still wins: widgetOf keeps Field, and Sign moves the
+// signature to that field's own page and rectangle. So an envelope that names
+// a form field signs on the field, not at the end of the document.
+//
+// The four columns are checked together, not the page alone. A request that
+// named an x and a y but no page was positioning the box and left the page to
+// the old default; moving those signatures to the last page would be a silent
+// relocation of somebody's existing script. Only a widget that named nothing
+// at all is unpositioned, and only then does the document's end take over.
 func widgetOf(env *signstore.Envelope) signpdf.Widget {
+	page := int(env.WidgetPage)
+	if page == 0 && env.WidgetField == "" && env.WidgetX == 0 && env.WidgetY == 0 {
+		page = signpdf.LastPage
+	}
 	return signpdf.Widget{
 		Field: env.WidgetField,
-		Page:  int(env.WidgetPage),
+		Page:  page,
 		X:     env.WidgetX,
 		Y:     env.WidgetY,
 		W:     env.WidgetW,

@@ -370,7 +370,7 @@ func envelopeCreate(args []string) int {
 	notify := fs.String("notify", "", "address to tell if a party declines or an invitation cannot be delivered")
 	send := fs.Bool("send", false, "send the invitations after creating")
 	widget := fs.String("widget", "", "name of the form field the signature is anchored on")
-	widgetPage := fs.Int("widget-page", 0, "page the signature stack is placed on (0 = page 1)")
+	widgetPage := fs.Int("widget-page", 0, "page the signature stack is placed on (0 = the last page of the document)")
 	widgetX := fs.Float64("widget-x", 0, "x of the signature stack, PDF points from the left")
 	widgetY := fs.Float64("widget-y", 0, "y of the signature stack, PDF points from the bottom")
 	widgetW := fs.Float64("widget-w", 0, "width of the signature box, PDF points (0 = the service's default)")
@@ -398,10 +398,15 @@ func envelopeCreate(args []string) int {
 		spec = s
 	}
 	// The widget is where the signatures are drawn. Nothing is auto-detected:
-	// with no widget at all the service draws the stack at X=60,Y=60 on page 1,
-	// which is a legal but arbitrary spot. Each flag is omitted when unset so
-	// the service's own default applies, rather than being sent as a zero that
-	// would mean "page 0" or "the origin".
+	// with no widget at all the service draws the stack at X=60,Y=60 on the
+	// LAST page of the document, which is where a document asks for signatures.
+	// Each flag is omitted when unset so the service's own default applies,
+	// rather than being sent as a zero that would mean "page 0" or "the origin".
+	//
+	// The last page is resolved by the batch, not here, and against the bytes
+	// being signed: --fill can add or remove pages, so the last page of the
+	// template is not necessarily the last page of the document the parties
+	// sign. Resolving it locally would be a guess the CLI cannot check.
 	doc := map[string]any{"fill": spec}
 	if w := widgetSpec(*widget, *widgetPage, *widgetX, *widgetY, *widgetW, *widgetH); w != nil {
 		doc["widget"] = w

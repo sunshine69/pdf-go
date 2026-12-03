@@ -114,8 +114,12 @@ func newBatchFixtureDrawn(t *testing.T, nParties int, tsaURL string, template []
 	}
 
 	created, err := d.Create(ctx, CreateRequest{
-		Template:  template,
-		Fill:      fillSpecFor(t, sampleBytes(t)),
+		Template: template,
+		// The fill is read from the template this fixture was handed, not from
+		// the default sample: a fill that names fields the document does not
+		// carry is refused by create, so a fixture over its own template could
+		// not be created at all.
+		Fill:      fillSpecFor(t, template),
 		Parties:   parties(nParties),
 		SigBoxes:  boxes,
 		Title:     "Batch unit test",

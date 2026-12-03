@@ -241,7 +241,9 @@ func TestNothingDrawnKeepsTheDefaultColumn(t *testing.T) {
 		t.Fatalf("%d stamped signature boxes, want 3", len(stamps))
 	}
 	// The default column, measured on the bytes: one box per party up the
-	// bottom-left of page 1, at the appearance size the service has always used.
+	// bottom-left of the last page, at the appearance size the service has
+	// always used. The column's shape is the old geometry; only the page it
+	// sits on changed, and TestNothingDrawnSignsOnTheLastPage pins that.
 	for i, r := range stamps {
 		want := [4]float64{signpdf.WidgetX, signpdf.WidgetY + float64(i)*signpdf.WidgetStride,
 			signpdf.WidgetX + signpdf.AppearanceWidth,

@@ -434,13 +434,19 @@ func TestDesignerTakesThePageCountFromTheRenderer(t *testing.T) {
 // field and the party matched to its name signs inside it. Checkbox and date are
 // still rectangles the store would hold and the writer would silently turn into
 // a text box, so they stay refused.
-// A party with no signature box signs in the default column on page 1, and an
-// unused box stays an empty field on the signed document. Neither is visible on
-// the screen where they were drawn — the page looks like a form with boxes on it
-// either way — so the count line says which of the two the operator has made.
+// A party with no signature box signs in the default column on the document's
+// last page, and an unused box stays an empty field on the signed document.
+// Neither is visible on the screen where they were drawn — the page looks like a
+// form with boxes on it either way — so the count line says which of the two the
+// operator has made.
 //
 // Nothing drawn is said too: that is the ordinary case, and it is the one an
 // operator reaches without thinking after drawing only text boxes.
+//
+// The page is named by number, and the number comes from pdf.js for the same
+// reason the page count elsewhere does: the renderer is the only component here
+// that parses the PDF, and the server's page count could disagree with the one
+// that laid out the page the operator drew on.
 //
 // It counts rather than matches names on purpose. The matcher's name rules are
 // its own (internal/pdf/sigboxes.go) and a second copy of them here would drift;
@@ -452,9 +458,14 @@ func TestDesignerWarnsWhenBoxesAndPartiesDoNotLineUp(t *testing.T) {
 		"function designerSigBoxNote()",
 		`Math.min(boxes.length, parties.length)`,
 		"have no box of their own and ",
-		`"sign in the default column on page 1"`,
+		`"sign in the default column at the bottom-left of "`,
+		`"the last page (" + designerNumPages + ")"`,
 		"No signature box drawn, so",
 		"nobody signs in",
+		// The number reaches the line rather than only the header: pdf.js
+		// answers after the dispatch form is built, so the count line has to be
+		// recomputed when it does.
+		"designerNumPages = doc.numPages",
 	} {
 		if !strings.Contains(b, want) {
 			t.Errorf("app.js no longer contains %q", want)

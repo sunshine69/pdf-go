@@ -81,6 +81,19 @@ const (
 	WidgetX      = 60
 	WidgetY      = 60
 	WidgetStride = AppearanceHeight + 10
+
+	// LastPage is the page a widget asks for when it wants the document's last
+	// page. It is not a page number: it is resolved against the document being
+	// signed, because nobody else can know how many pages that document has.
+	//
+	// It is the default for a signing nobody positioned — an envelope with no
+	// drawn signature box, or a `pdf-go envelope` with no --widget-page. A
+	// signature belongs where the document asks for it, and a document asks for
+	// signatures at its end. Page 1 was the default only because it was the
+	// constant a first implementation reached for; on a sixteen page form it
+	// puts the ink above the parties' names and below the terms they were
+	// signing, which reads as a signature nobody made.
+	LastPage = -1
 )
 
 // PartyWidget is the widget of the index-th signature in a stack. Callers that
@@ -96,7 +109,7 @@ const (
 // whole stack to that page; it does not spread it over several.
 func PartyWidget(base Widget, index int) Widget {
 	w := base
-	if w.Page < 1 {
+	if w.Page < 1 && w.Page != LastPage {
 		w.Page = 1
 	}
 	if w.W <= 0 {
@@ -142,6 +155,11 @@ func PartyIndex(orderIdx int) int {
 }
 
 // normalizeWidget fills in the defaults: page 1, the standard size.
+// normalizeWidget fills in the size and turns a junk page into page 1. It
+// cannot resolve LastPage: the page count belongs to the document, and this
+// function has no document. placement resolves it; anything that normalises
+// outside placement leaves LastPage alone rather than silently pulling the
+// signature back to page 1.
 func normalizeWidget(w Widget) Widget {
 	if w.W <= 0 {
 		w.W = AppearanceWidth
@@ -149,10 +167,24 @@ func normalizeWidget(w Widget) Widget {
 	if w.H <= 0 {
 		w.H = AppearanceHeight
 	}
-	if w.Page < 1 {
+	if w.Page < 1 && w.Page != LastPage {
 		w.Page = 1
 	}
 	return w
+}
+
+// resolvePage turns LastPage into the document's last page, and leaves every
+// other page as asked. A document with no pages is not a document; page 1 is
+// returned for it and cropBox is what reports the trouble.
+func resolvePage(doc *pdfsign.Document, page int) int {
+	if page != LastPage {
+		return page
+	}
+	rdr := doc.Reader()
+	if rdr == nil || rdr.NumPage() < 1 {
+		return 1
+	}
+	return rdr.NumPage()
 }
 
 // cropBox returns the crop box of page n, falling back to the media box when
@@ -251,6 +283,11 @@ func fitWidgetToPage(w Widget, box [4]float64) (Widget, bool) {
 // viewer would stretch one to fit the other.
 func placement(doc *pdfsign.Document, w Widget) (x, y float64, out Widget, err error) {
 	w = normalizeWidget(w) // defaults applied here, so callers cannot pass a zero-size widget
+	// LastPage is resolved here and nowhere else: this is the only place with a
+	// document to count pages in. It is resolved before the crop box is read,
+	// so a last page that is too small for the stamp is fitted and reported the
+	// same way an explicitly named page is.
+	w.Page = resolvePage(doc, w.Page)
 	box, err := cropBox(doc, w.Page)
 	if err != nil {
 		return 0, 0, w, err

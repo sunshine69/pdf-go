@@ -292,9 +292,15 @@ The consequences that are easy to get wrong:
   default column. Anchoring one field and expecting a row underneath it is the
   usual surprise. Form 18A has no signature fields at all, so on this form the
   only choice is coordinates.
-- **Omitting placement entirely** puts the signatures in a default column on
-  **page 1** — not the last page, not the signature page. If a signed
-  agreement's signatures appear bottom-left on the cover sheet, that is why.
+- **Omitting placement entirely** puts the signatures in a default column at
+  the bottom-left of the **last page**, which is where a form asks for them.
+  This changed: until now the same omission put them on page 1, over the cover
+  sheet. `--widget-x`/`--widget-y` with no `--widget-page` is a positioned box
+  and is still placed on page 1 — it is not treated as "no placement", so a
+  script that already sets coordinates is unaffected. Name
+  `--widget-page 12` on Form 18A rather than relying on the default: the last
+  page is the additional-terms page, and page numbering is what a reader
+  checks against the printed form.
 
 Page 12 of Form 18A is the additional-terms page: the name and date fields sit
 at y 262–306 and y 222–240, and the free bands between the printed rules are
