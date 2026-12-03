@@ -87,10 +87,13 @@ resolves it to that field's own page and rectangle at signing time (the page lis
 is walked, not the AcroForm, because the page number is the point). A name that
 is not in the document is not an error — the signature is still applied at the
 requested page — because a drifted template should not kill a live signing
-session. With neither field nor coordinates, the default is the bottom-right
-column of page 1. `PartyWidget(base, index)` stacks successive parties upward
-from `base`; `base` zero reproduces that default exactly, so envelopes created
-before placement existed sign where they always did. `.Standard()` is not used
+session. With neither field nor coordinates, the default is the bottom-left
+column at (60, 60) on the **last page** of the document: `Page: 0` is the
+`LastPage` sentinel, resolved against the opened document by `placement`. A
+page you did name is kept, and a widget that only positioned x/y keeps page 1 —
+only a widget that said nothing at all falls to the document's end.
+`PartyWidget(base, index)` stacks successive parties upward from `base`; `base`
+zero reproduces that default exactly, whatever page it resolved to. `.Standard()` is not used
 (we control layout).
 
 **Verify.** `verify.go` wraps `doc.Verify()` with: `TrustSelfSigned(true)`,

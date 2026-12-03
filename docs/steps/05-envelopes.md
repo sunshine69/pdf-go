@@ -133,7 +133,11 @@ column at the bottom-left of the **last page** — a document asks for signature
 at its end, and the batch resolves that against the bytes it signs, so a fill
 that changes the page count is accounted for. A widget that named a coordinate
 but no page is a positioned box and keeps page 1; only a widget that named
-nothing at all falls to the end.
+nothing at all falls to the end. There is no `last` keyword for `page`: `0`, or
+the key being absent, is what means "the last page", and a negative `page` is
+refused at create. A page you *did* name must exist; a page beyond the end of the
+document fails the signing batch (`page N does not exist (document has M)`)
+rather than quietly signing somewhere else.
 
 Nothing is auto-detected — no scan for a "Sign here" rule, no inferred page. Two
 details the shape of the object does not tell you:

@@ -142,11 +142,13 @@ tmp/pdf-go envelope send <envelope-id>          # or the dashboard
 
 ## Where the signature goes
 
-Nothing is auto-detected. The service does not find a "Sign here" line and does
-not pick a page: the `widget:` block decides it, and if you omit the block every
-signature is drawn in a 220x80 pt box at **X=60, Y=60 on page 1** — the
-bottom-left corner, over whatever else is down there. That is legal and usually
-wrong on paper.
+Nothing is auto-detected. The service does not find a "Sign here" line: the
+`widget:` block decides where inside the page the signature goes. If you omit
+the block entirely the service puts the stack in a 220x80 pt box at **X=60, Y=60
+on the LAST page** — the bottom-left corner of the final page, where a form
+usually asks for signatures. That is the default, and it is the right answer for
+most documents; `auto:` exists to look for a clear band and place the stack
+there instead of assuming the bottom corner.
 
 Pick one of three shapes:
 
@@ -205,7 +207,7 @@ qld-sign-run: widget:  x=36 y=760 is outside the legal band on page 2 (A4-like
 qld-sign-run: widget:  2 parties need 170 pt above y=760 but page 2 ends at 842:
                        the last signatures clamp onto one row
 qld-sign-run: widget:  'z35' anchors party 1 only; the other 1 fall back to the
-                       default column on page 1
+                       default column on the last page
 ```
 
 Warnings, not refusals: your `y` is your call, and a signature deliberately laid
@@ -228,9 +230,11 @@ Rules, from `internal/signpdf/appearance.go`:
   `y + 90 × index` on that **same page**, so 3 parties need 260 pt of room above
   your base `y`. A stack never spreads over more than one page.
 - With `field:`, **only party 1** gets the field. Parties 2 and 3 fall back to
-  the default column at (60, 60 + 90×i) on page 1, because offsetting them would
-  walk them off the field. With one party that is fine; with three it is a
-  surprise, so prefer x/y when there is more than one signer.
+  the default column at (60, 60 + 90×i) on the LAST page (the page the field is
+  on is party 1's only), because offsetting them would walk them off the field.
+  With one party that is fine; with three it is a surprise — two of them will
+  sign at the end of the document, not next to party 1 — so prefer x/y when
+  there is more than one signer.
 - Placement is **clamped, never refused**: the box must fit inside the page's
   crop box minus a 36 pt margin, so on A4 (595x842) the legal base is
   `36 ≤ x ≤ 339` and `36 ≤ y ≤ 726`. Ask for y=730 and you silently get y=726.

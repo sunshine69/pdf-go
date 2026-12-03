@@ -98,6 +98,9 @@ func TestGuideStatesSignaturePlacement(t *testing.T) {
 		"220 x 80",             // the size of the box being placed
 		"Only the FIRST party", // the field anchor's one asymmetry
 		"FILLED document",      // the page is validated after the fill
+		// What omission means. It used to be page 1, which the section did not
+		// say; a caller who never read it got signatures on the cover sheet.
+		"LAST page",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("the placement section does not state %q", want)
@@ -153,6 +156,11 @@ func TestSkillDocExplainsPlacement(t *testing.T) {
 		`"field":"SigClient"`,
 		"refuses the create",
 		"--widget-x",
+		// The default, and how to ask for it: an agent that follows this
+		// document should be able to place the signatures on the last page
+		// without being told the keyword does not exist.
+		"LAST page",
+		"no --widget-page",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("the skill document does not state %q", want)

@@ -86,12 +86,15 @@ curl -sS -X POST -H "Authorization: Bearer $A" \
 - `spec.json` is `{"fill":{"values":{"Text1":"Kaykraft Pty Ltd", …}}}`.
   `subject` and `widget` are optional siblings of `fill`.
 
-**3b. Say where the signatures go — the service does not guess.** There is no
-auto-detection: nothing scans the document for a "Sign here" line, and no page
-is inferred. `widget` decides it, and omitting it puts every signature in a
-220x80pt box at **X=60, Y=60 on page 1** — the bottom-left corner of page 1,
-which is legal and usually not what you meant. That 220x80 is only the default
-size: `w` and `h` set the box, in the same points the coordinates are in.
+**3b. Say where the signatures go — there is no auto-detection.** The service
+never scans the document for a "Sign here" line, and it does not guess where
+inside a page to put them. `widget` decides that. Omit `widget` altogether and
+every signature goes in a 220x80pt box at **X=60, Y=60 on the LAST page**, the
+bottom-left corner of the document's final page, which is where a form asks for
+signatures. The page is resolved against the bytes the batch signs, so it is
+still the last page after a `fill` has added or dropped one. That 220x80 is
+only the default size: `w` and `h` set the box, in the same points the
+coordinates are in.
 
 ```json
 {"fill":{…},"widget":{"field":"SigClient"}}              // anchor on a form field
@@ -99,13 +102,28 @@ size: `w` and `h` set the box, in the same points the coordinates are in.
 {"fill":{…},"widget":{"page":3,"x":72,"y":648}}         // exact spot, party 1
 {"fill":{…},"widget":{"page":3,"x":72,"y":648,"w":300,"h":120}} // and a bigger box
 {"fill":{…},"widget":{"field":"SigClient","w":260,"h":100}}     // size the drawn field
+{"fill":{…}}                                 // nothing positioned: the LAST page
 ```
+
+There is no `"last"` keyword. `page` is a number ≥ 1, and **omitting it (or
+sending 0)** is what means "the last page" — the number cannot be known at
+create time on a document the `fill` is about to change, so the batch
+resolves it against the bytes it signs. A `page` you do send is checked
+against the filled document and must exist.
+
+**A box you positioned yourself is never moved to the last page.**
+`{"x":72,"y":648}` with no `page` stays on page 1, because the position is the
+intent and moving it to another page would contradict it. Only a widget that
+named nothing at all — no page, no field, no coordinates — falls to the
+document's end.
 
 Coordinates are PDF points, origin at the **lower-left** of the page, y upwards
 (same as `rect` from `extract`). Multiple parties are stacked 90pt apart on that
 one page, each box above the previous. `{"field":…}` anchors **only the first**
 party on the field; the rest fall back to the stack, because the offset would
-walk them off the field it was anchored to.
+walk them off the field it was anchored to. The stack starts at the bottom of
+the last page and grows upward, so the bottom-most party is the one that signed
+first.
 
 Get the names and geometry from the document first — `pdf-go fields contract.pdf`
 lists signature fields among its types, and `pdf-go pages contract.pdf` gives the
@@ -124,6 +142,18 @@ add or drop pages, so page 3 on the template may not be page 3 afterwards.
 CLI: `--widget NAME`, `--widget-page N`, `--widget-x X`, `--widget-y Y`,
 `--widget-w W`, `--widget-h H` (these are all one object; unset flags are
 omitted so the service default applies rather than "page 0" or a zero-size box).
+
+**To put the signatures on the last page from the script, say nothing:**
+
+```sh
+pdf-go envelope --in contract.pdf --out env.json --subject "Sale agreement" \
+  --party "Ada Pilot|ada@example.test" --party "Grace Pilot|grace@example.test"
+#                     ^ no --widget-page anywhere: the stack goes on the last page
+```
+
+`--widget-page N` overrides that for a specific page (`pdf-go pages contract.pdf`
+counts them). There is no flag to ask for the last page by name, and sending
+`--widget-page 0` is the same as omitting it.
 
 **3b-i. A size that does not fit shrinks; a size that cannot mean anything is
 refused.** `w`/`h` are the box you asked for. If the box is wider or taller than
@@ -402,8 +432,10 @@ curl -sS -H "Authorization: Bearer $A" \
 pdftoppm -f 3 -l 3 -r 80 -png signed.pdf sig    # -f/-l = the page you placed it on
 ```
 
-If it landed in the bottom-left of page 1 you did not set `widget`, and the fix
-is to create again with one — not to re-sign.
+If it landed in the bottom-left of the **last** page you did not set `widget` —
+that is the default, and the fix is to create again with one, not to re-sign. If
+it landed on page 1 when you meant the last page, you positioned a box with
+`--widget-x`/`--widget-y` and no `--widget-page`; add the page.
 
 ## Rules an agent must not break
 

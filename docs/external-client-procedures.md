@@ -289,15 +289,20 @@ The consequences that are easy to get wrong:
   consecutive signatures overlap each other instead of the page edge being the
   limit. Size the box and the stack step together.
 - **`--widget NAME` anchors the first party only.** The rest fall back to the
-  default column. Anchoring one field and expecting a row underneath it is the
+  default column — bottom-left of the **last page**, not underneath the field.
+  Anchoring one field and expecting a row underneath it is the
   usual surprise. Form 18A has no signature fields at all, so on this form the
   only choice is coordinates.
 - **Omitting placement entirely** puts the signatures in a default column at
   the bottom-left of the **last page**, which is where a form asks for them.
   This changed: until now the same omission put them on page 1, over the cover
-  sheet. `--widget-x`/`--widget-y` with no `--widget-page` is a positioned box
-  and is still placed on page 1 — it is not treated as "no placement", so a
-  script that already sets coordinates is unaffected. Name
+  sheet. There is no `--widget-page last`; **not passing the flag is how you ask
+  for the last page**, and `--widget-page 0` means the same as omitting it. The
+  page is resolved by the signing batch against the document the parties
+  actually sign, so a fill that adds a page is accounted for.
+  `--widget-x`/`--widget-y` with no `--widget-page` is a positioned box and is
+  still placed on page 1 — it is not treated as "no placement", so a script that
+  already sets coordinates is unaffected. Name
   `--widget-page 12` on Form 18A rather than relying on the default: the last
   page is the additional-terms page, and page numbering is what a reader
   checks against the printed form.
